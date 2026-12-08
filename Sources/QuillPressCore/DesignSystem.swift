@@ -31,17 +31,18 @@ public enum StudioTheme: String, Codable, CaseIterable, Identifiable, Sendable {
                 elevatedBg: Color(hex: 0xEFEAE0),
                 hairline: Color(hex: 0xE5DEC9),
                 inkPrimary: Color(hex: 0x1D1B18),
-                inkSecondary: Color(hex: 0x5C564D),
-                inkMuted: Color(hex: 0x8F887D),
-                accent: Color(hex: 0xC43B2B),
-                accentSoft: Color(hex: 0xC43B2B).opacity(0.10),
-                sage: Color(hex: 0x2F7D57),
-                amber: Color(hex: 0xB87314),
+                inkSecondary: Color(hex: 0x554F47),
+                inkMuted: Color(hex: 0x6E675E),
+                accent: Color(hex: 0xB83424),
+                accentFill: Color(hex: 0xC43B2B),
+                accentSoft: Color(hex: 0xC43B2B).opacity(0.11),
+                sage: Color(hex: 0x26734E),
+                amber: Color(hex: 0xA8660C),
                 canvasHex: "#FAF8F4",
                 inkHex: "#1D1B18",
-                secondaryHex: "#5C564D",
-                mutedHex: "#8F887D",
-                accentHex: "#C43B2B",
+                secondaryHex: "#554F47",
+                mutedHex: "#6E675E",
+                accentHex: "#B83424",
                 borderHex: "#E5DEC9",
                 surfaceHex: "#F3EFE8"
             )
@@ -51,21 +52,22 @@ public enum StudioTheme: String, Codable, CaseIterable, Identifiable, Sendable {
                 sidebarBg: Color(hex: 0xF6F7F9),
                 listBg: Color(hex: 0xFAFAFB),
                 cardBg: Color(hex: 0xFFFFFF),
-                elevatedBg: Color(hex: 0xF0F2F5),
-                hairline: Color(hex: 0xE6E8EC),
+                elevatedBg: Color(hex: 0xEEF0F4),
+                hairline: Color(hex: 0xE3E6EC),
                 inkPrimary: Color(hex: 0x141518),
-                inkSecondary: Color(hex: 0x545964),
-                inkMuted: Color(hex: 0x8D93A0),
-                accent: Color(hex: 0xC83E2B),
-                accentSoft: Color(hex: 0xC83E2B).opacity(0.09),
-                sage: Color(hex: 0x237B54),
-                amber: Color(hex: 0xB86E10),
+                inkSecondary: Color(hex: 0x4E535E),
+                inkMuted: Color(hex: 0x656B77),
+                accent: Color(hex: 0xBC3726),
+                accentFill: Color(hex: 0xC83E2B),
+                accentSoft: Color(hex: 0xC83E2B).opacity(0.10),
+                sage: Color(hex: 0x20724D),
+                amber: Color(hex: 0xA8620B),
                 canvasHex: "#FFFFFF",
                 inkHex: "#141518",
-                secondaryHex: "#545964",
-                mutedHex: "#8D93A0",
-                accentHex: "#C83E2B",
-                borderHex: "#E6E8EC",
+                secondaryHex: "#4E535E",
+                mutedHex: "#656B77",
+                accentHex: "#BC3726",
+                borderHex: "#E3E6EC",
                 surfaceHex: "#F6F7F9"
             )
         case .midnight:
@@ -73,23 +75,24 @@ public enum StudioTheme: String, Codable, CaseIterable, Identifiable, Sendable {
                 canvasBg: Color(hex: 0x151517),
                 sidebarBg: Color(hex: 0x111113),
                 listBg: Color(hex: 0x19191C),
-                cardBg: Color(hex: 0x202024),
-                elevatedBg: Color(hex: 0x28282D),
-                hairline: Color(hex: 0x2E2E35),
+                cardBg: Color(hex: 0x202025),
+                elevatedBg: Color(hex: 0x292930),
+                hairline: Color(hex: 0x303038),
                 inkPrimary: Color(hex: 0xF3F1EC),
-                inkSecondary: Color(hex: 0xABA79F),
-                inkMuted: Color(hex: 0x73706A),
-                accent: Color(hex: 0xE85A47),
-                accentSoft: Color(hex: 0xE85A47).opacity(0.16),
-                sage: Color(hex: 0x45B37E),
-                amber: Color(hex: 0xE5A33E),
+                inkSecondary: Color(hex: 0xBAB6AE),
+                inkMuted: Color(hex: 0xA39E95),
+                accent: Color(hex: 0xF06A56),
+                accentFill: Color(hex: 0xC83E2B),
+                accentSoft: Color(hex: 0xF06A56).opacity(0.18),
+                sage: Color(hex: 0x5AC990),
+                amber: Color(hex: 0xF0B24C),
                 canvasHex: "#151517",
                 inkHex: "#F3F1EC",
-                secondaryHex: "#ABA79F",
-                mutedHex: "#73706A",
-                accentHex: "#E85A47",
-                borderHex: "#2E2E35",
-                surfaceHex: "#202024"
+                secondaryHex: "#BAB6AE",
+                mutedHex: "#A39E95",
+                accentHex: "#F06A56",
+                borderHex: "#303038",
+                surfaceHex: "#232328"
             )
         }
     }
@@ -105,7 +108,10 @@ public struct EditorialPalette: Sendable {
     public let inkPrimary: Color
     public let inkSecondary: Color
     public let inkMuted: Color
+    /// High-contrast accent for text, borders, and icons on canvas/surface backgrounds
     public let accent: Color
+    /// Deep WCAG AA (>= 5.1:1 with white) vermilion fill for solid primary buttons and active pills
+    public let accentFill: Color
     public let accentSoft: Color
     public let sage: Color
     public let amber: Color
@@ -141,22 +147,150 @@ public struct EditorialPillButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12.5, weight: .semibold))
-            .padding(.horizontal, 13)
-            .padding(.vertical, 6.5)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isPrimary ? palette.accent : palette.cardBg)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(isPrimary ? Color.clear : palette.hairline, lineWidth: 1)
-            )
-            .foregroundStyle(isPrimary ? Color.white : palette.inkPrimary)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .opacity(configuration.isPressed ? 0.9 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        PillButtonBody(configuration: configuration, palette: palette, isPrimary: isPrimary)
+    }
+
+    private struct PillButtonBody: View {
+        let configuration: Configuration
+        let palette: EditorialPalette
+        let isPrimary: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12.5, weight: .semibold))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(backgroundColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(isPrimary ? Color.clear : palette.hairline, lineWidth: 1)
+                )
+                .foregroundStyle(isPrimary ? Color.white : palette.inkPrimary)
+                .opacity(isEnabled ? (configuration.isPressed ? 0.88 : 1.0) : 0.42)
+                .scaleEffect(isEnabled && configuration.isPressed ? 0.98 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+                .animation(.easeOut(duration: 0.12), value: isHovering)
+                .onHover { isHovering = $0 }
+        }
+
+        private var backgroundColor: Color {
+            if isPrimary {
+                return isHovering && isEnabled ? palette.accentFill.opacity(0.92) : palette.accentFill
+            }
+            return isHovering && isEnabled ? palette.elevatedBg : palette.cardBg
+        }
+    }
+}
+
+/// Bespoke Editorial Segmented Control styled identically across Paper, Studio, and Midnight themes
+public struct EditorialSegmentedControl<Option: Identifiable & Hashable>: View {
+    public let options: [Option]
+    @Binding public var selection: Option
+    public let palette: EditorialPalette
+    public let title: (Option) -> String
+
+    public init(
+        options: [Option],
+        selection: Binding<Option>,
+        palette: EditorialPalette,
+        title: @escaping (Option) -> String
+    ) {
+        self.options = options
+        self._selection = selection
+        self.palette = palette
+        self.title = title
+    }
+
+    public var body: some View {
+        HStack(spacing: 3) {
+            ForEach(options) { option in
+                let isSelected = selection == option
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        selection = option
+                    }
+                } label: {
+                    Text(title(option))
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? palette.inkPrimary : palette.inkSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isSelected ? palette.cardBg : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(isSelected ? palette.hairline : Color.clear, lineWidth: 1)
+                        )
+                        .shadow(color: isSelected ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(palette.elevatedBg)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(palette.hairline.opacity(0.7), lineWidth: 1)
+        )
+    }
+}
+
+/// True horizontal wrapping FlowLayout (intrinsic pill widths, zero jagged grid gaps or bloated 2-line pills)
+public struct EditorialFlowLayout: Layout {
+    public var spacing: CGFloat
+    public var rowSpacing: CGFloat
+
+    public init(spacing: CGFloat = 6, rowSpacing: CGFloat = 6) {
+        self.spacing = spacing
+        self.rowSpacing = rowSpacing
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + rowSpacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? maxWidth : x, height: y + rowHeight)
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + rowSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 

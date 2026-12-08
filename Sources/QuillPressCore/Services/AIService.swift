@@ -26,7 +26,22 @@ public struct AIRequestConfig: Sendable {
     }
 
     public var effectiveSecret: String {
-        authMode == .oauth ? oauthAccessToken : apiKey
+        (authMode == .oauth ? oauthAccessToken : apiKey).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func withUpdatedOAuthTokens(accessToken: String, refreshToken: String?) -> AIRequestConfig {
+        AIRequestConfig(
+            provider: provider,
+            authMode: authMode,
+            model: model,
+            apiKey: apiKey,
+            oauthAccessToken: accessToken,
+            oauthRefreshToken: refreshToken ?? oauthRefreshToken,
+            oauthSettings: oauthSettings,
+            ollamaBaseURL: ollamaBaseURL,
+            useWebGrounding: useWebGrounding,
+            houseStylePrompt: houseStylePrompt
+        )
     }
 }
 
@@ -44,78 +59,149 @@ public enum AIService {
     6. When JSON is requested, return ONLY valid raw JSON with no markdown code fences.
     """
 
+    private static func normalizedBaseURL(_ raw: String, defaultValue: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { trimmed = defaultValue }
+        if !trimmed.lowercased().hasPrefix("http://") && !trimmed.lowercased().hasPrefix("https://") {
+            let scheme = defaultValue.lowercased().hasPrefix("http://") ? "http://" : "https://"
+            trimmed = "\(scheme)\(trimmed)"
+        }
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        return trimmed
+    }
+
+    private static func buildURL(_ base: String, path: String, queryItems: [URLQueryItem] = [], errorMessage: String) throws -> URL {
+        guard var comps = URLComponents(string: "\(base)\(path)") else {
+            throw NSError(domain: "QuillPress.AI", code: 400, userInfo: [NSLocalizedDescriptionKey: errorMessage])
+        }
+        if !queryItems.isEmpty {
+            comps.queryItems = (comps.queryItems ?? []) + queryItems
+        }
+        guard let url = comps.url else {
+            throw NSError(domain: "QuillPress.AI", code: 400, userInfo: [NSLocalizedDescriptionKey: errorMessage])
+        }
+        return url
+    }
+
+    /// Automatically refreshes expired OAuth access tokens (e.g. 1-hour Google Gemini OAuth tokens) on HTTP 401 and persists the new token in Keychain.
+    private static func withOAuthRefreshIfNeeded<T>(
+        config: AIRequestConfig,
+        operation: (AIRequestConfig) async throws -> T
+    ) async throws -> T {
+        do {
+            return try await operation(config)
+        } catch let err as NSError where err.code == 401
+            && config.authMode == .oauth
+            && !config.oauthRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && config.provider != .ollama
+            && config.provider != .openrouter {
+            let refreshed = try await OAuthService.refreshAccessToken(
+                provider: config.provider,
+                refreshToken: config.oauthRefreshToken,
+                settings: config.oauthSettings
+            )
+            KeychainHelper.save(refreshed.accessToken, account: config.provider.oauthAccessTokenAccount)
+            if let newRefresh = refreshed.refreshToken, !newRefresh.isEmpty {
+                KeychainHelper.save(newRefresh, account: config.provider.oauthRefreshTokenAccount)
+            }
+            let updatedConfig = config.withUpdatedOAuthTokens(
+                accessToken: refreshed.accessToken,
+                refreshToken: refreshed.refreshToken
+            )
+            return try await operation(updatedConfig)
+        }
+    }
+
     static func fetchAvailableModels(config: AIRequestConfig) async throws -> [String] {
-        switch config.provider {
-        case .gemini:
-            let secret = config.effectiveSecret
-            guard !secret.isEmpty else { return AIProvider.gemini.suggestedModels }
-            let urlStr = config.authMode == .oauth
-                ? "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
-                : "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=\(secret)"
-            var req = URLRequest(url: URL(string: urlStr)!, timeoutInterval: 20)
-            if config.authMode == .oauth { req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization") }
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            try validateHTTP(resp, data: data)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let models = json["models"] as? [[String: Any]] else { return AIProvider.gemini.suggestedModels }
-            let live = models.compactMap { m -> String? in
-                guard let name = m["name"] as? String,
-                      let methods = m["supportedGenerationMethods"] as? [String],
-                      methods.contains("generateContent") else { return nil }
-                let id = name.replacingOccurrences(of: "models/", with: "")
-                return id.hasPrefix("gemini-") ? id : nil
-            }
-            return mergePreservingCurated(curated: AIProvider.gemini.suggestedModels, live: live)
+        try await withOAuthRefreshIfNeeded(config: config) { activeConfig in
+            switch activeConfig.provider {
+            case .gemini:
+                let secret = activeConfig.effectiveSecret
+                guard !secret.isEmpty else { return AIProvider.gemini.suggestedModels }
+                var query = [URLQueryItem(name: "pageSize", value: "100")]
+                if activeConfig.authMode != .oauth {
+                    query.append(URLQueryItem(name: "key", value: secret))
+                }
+                let url = try buildURL(
+                    "https://generativelanguage.googleapis.com",
+                    path: "/v1beta/models",
+                    queryItems: query,
+                    errorMessage: "Invalid Gemini models endpoint URL."
+                )
+                var req = URLRequest(url: url, timeoutInterval: 20)
+                if activeConfig.authMode == .oauth { req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization") }
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                try validateHTTP(resp, data: data)
+                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let models = json["models"] as? [[String: Any]] else { return AIProvider.gemini.suggestedModels }
+                let live = models.compactMap { m -> String? in
+                    guard let name = m["name"] as? String,
+                          let methods = m["supportedGenerationMethods"] as? [String],
+                          methods.contains("generateContent") else { return nil }
+                    let id = name.replacingOccurrences(of: "models/", with: "")
+                    return id.hasPrefix("gemini-") ? id : nil
+                }
+                return mergePreservingCurated(curated: AIProvider.gemini.suggestedModels, live: live)
 
-        case .claude:
-            let secret = config.effectiveSecret
-            guard !secret.isEmpty else { return AIProvider.claude.suggestedModels }
-            let base = config.oauthSettings.customAPIBaseURL.isEmpty ? "https://api.anthropic.com" : config.oauthSettings.customAPIBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            var req = URLRequest(url: URL(string: "\(base)/v1/models?limit=100")!, timeoutInterval: 20)
-            req.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
-            if config.authMode == .oauth {
+            case .claude:
+                let secret = activeConfig.effectiveSecret
+                guard !secret.isEmpty else { return AIProvider.claude.suggestedModels }
+                let base = normalizedBaseURL(activeConfig.oauthSettings.customAPIBaseURL, defaultValue: "https://api.anthropic.com")
+                let url = try buildURL(
+                    base,
+                    path: "/v1/models",
+                    queryItems: [URLQueryItem(name: "limit", value: "100")],
+                    errorMessage: "Invalid Anthropic API Base URL."
+                )
+                var req = URLRequest(url: url, timeoutInterval: 20)
+                req.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+                if activeConfig.authMode == .oauth {
+                    req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+                } else {
+                    req.setValue(secret, forHTTPHeaderField: "x-api-key")
+                }
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                try validateHTTP(resp, data: data)
+                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let items = json["data"] as? [[String: Any]] else { return AIProvider.claude.suggestedModels }
+                return mergePreservingCurated(curated: AIProvider.claude.suggestedModels, live: items.compactMap { $0["id"] as? String })
+
+            case .openai:
+                let secret = activeConfig.effectiveSecret
+                guard !secret.isEmpty else { return AIProvider.openai.suggestedModels }
+                let base = normalizedBaseURL(activeConfig.oauthSettings.customAPIBaseURL, defaultValue: "https://api.openai.com")
+                let url = try buildURL(base, path: "/v1/models", errorMessage: "Invalid OpenAI API Base URL.")
+                var req = URLRequest(url: url, timeoutInterval: 20)
                 req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
-            } else {
-                req.setValue(secret, forHTTPHeaderField: "x-api-key")
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                try validateHTTP(resp, data: data)
+                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let items = json["data"] as? [[String: Any]] else { return AIProvider.openai.suggestedModels }
+                let live = items.compactMap { $0["id"] as? String }
+                    .filter { $0.hasPrefix("gpt-") || $0.hasPrefix("o3") || $0.hasPrefix("o4") || $0.hasPrefix("chatgpt-") }
+                    .sorted(by: >)
+                return mergePreservingCurated(curated: AIProvider.openai.suggestedModels, live: live)
+
+            case .openrouter:
+                let url = try buildURL("https://openrouter.ai/api", path: "/v1/models", errorMessage: "Invalid OpenRouter models URL.")
+                let req = URLRequest(url: url, timeoutInterval: 20)
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                try validateHTTP(resp, data: data)
+                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let items = json["data"] as? [[String: Any]] else { return AIProvider.openrouter.suggestedModels }
+                let live = items.compactMap { $0["id"] as? String }
+                    .filter { $0.hasPrefix("anthropic/claude") || $0.hasPrefix("google/gemini") || $0.hasPrefix("openai/gpt") }
+                return mergePreservingCurated(curated: AIProvider.openrouter.suggestedModels, live: Array(live.prefix(40)))
+
+            case .ollama:
+                let base = normalizedBaseURL(activeConfig.ollamaBaseURL, defaultValue: "http://localhost:11434")
+                let url = try buildURL(base, path: "/api/tags", errorMessage: "Invalid Ollama base URL. Check Preferences → AI & OAuth.")
+                let (data, resp) = try await URLSession.shared.data(from: url)
+                try validateHTTP(resp, data: data)
+                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let models = json["models"] as? [[String: Any]] else { return AIProvider.ollama.suggestedModels }
+                return mergePreservingCurated(curated: models.compactMap { $0["name"] as? String }, live: AIProvider.ollama.suggestedModels)
             }
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            try validateHTTP(resp, data: data)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let items = json["data"] as? [[String: Any]] else { return AIProvider.claude.suggestedModels }
-            return mergePreservingCurated(curated: AIProvider.claude.suggestedModels, live: items.compactMap { $0["id"] as? String })
-
-        case .openai:
-            let secret = config.effectiveSecret
-            guard !secret.isEmpty else { return AIProvider.openai.suggestedModels }
-            let base = config.oauthSettings.customAPIBaseURL.isEmpty ? "https://api.openai.com" : config.oauthSettings.customAPIBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            var req = URLRequest(url: URL(string: "\(base)/v1/models")!, timeoutInterval: 20)
-            req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            try validateHTTP(resp, data: data)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let items = json["data"] as? [[String: Any]] else { return AIProvider.openai.suggestedModels }
-            let live = items.compactMap { $0["id"] as? String }
-                .filter { $0.hasPrefix("gpt-") || $0.hasPrefix("o3") || $0.hasPrefix("o4") || $0.hasPrefix("chatgpt-") }
-                .sorted(by: >)
-            return mergePreservingCurated(curated: AIProvider.openai.suggestedModels, live: live)
-
-        case .openrouter:
-            let req = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/models")!, timeoutInterval: 20)
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            try validateHTTP(resp, data: data)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let items = json["data"] as? [[String: Any]] else { return AIProvider.openrouter.suggestedModels }
-            let live = items.compactMap { $0["id"] as? String }
-                .filter { $0.hasPrefix("anthropic/claude") || $0.hasPrefix("google/gemini") || $0.hasPrefix("openai/gpt") }
-            return mergePreservingCurated(curated: AIProvider.openrouter.suggestedModels, live: Array(live.prefix(40)))
-
-        case .ollama:
-            let base = config.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "http://localhost:11434" : config.ollamaBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let (data, resp) = try await URLSession.shared.data(from: URL(string: "\(base)/api/tags")!)
-            try validateHTTP(resp, data: data)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let models = json["models"] as? [[String: Any]] else { return AIProvider.ollama.suggestedModels }
-            return mergePreservingCurated(curated: models.compactMap { $0["name"] as? String }, live: AIProvider.ollama.suggestedModels)
         }
     }
 
@@ -162,38 +248,6 @@ public enum AIService {
         return try decodeArticleJSON(rawResponse)
     }
 
-    /// Inline WYSIWYG AI Copilot: rewrites ONLY the selected passage without touching the rest of the story!
-    static func rewriteSelection(
-        selectedText: String,
-        instruction: String,
-        articleHeadline: String,
-        config: AIRequestConfig
-    ) async throws -> String {
-        let userPrompt = """
-        Article Headline: \(articleHeadline)
-        Instruction: \(instruction)
-
-        Selected Passage:
-        \(selectedText)
-
-        Return ONLY the rewritten passage text (plain text or light inline HTML like <strong>/<em>). No explanations, no quotes around the whole response, and ZERO em-dashes or en-dashes.
-        """
-        let cleanCfg = AIRequestConfig(
-            provider: config.provider,
-            authMode: config.authMode,
-            model: config.model,
-            apiKey: config.apiKey,
-            oauthAccessToken: config.oauthAccessToken,
-            oauthRefreshToken: config.oauthRefreshToken,
-            oauthSettings: config.oauthSettings,
-            ollamaBaseURL: config.ollamaBaseURL,
-            useWebGrounding: false,
-            houseStylePrompt: config.houseStylePrompt
-        )
-        let raw = try await complete(systemPrompt: config.houseStylePrompt, userPrompt: userPrompt, config: cleanCfg, expectJSON: false)
-        return EditorialHTMLConverter.stripLongDashes(raw.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
     static func assistEditor(instruction: String, currentDraft: ArticleDraft, config: AIRequestConfig) async throws -> AIGeneratedArticle {
         let userPrompt = """
         Apply this editorial instruction to the draft below and return the FULL updated article in the exact JSON schema (headline, slug, excerpt, html_body, key_takeaways, spotlight_fact, meta_description, suggested_category, image_alt_text):
@@ -230,31 +284,33 @@ public enum AIService {
 
     /// Clean raw completion entrypoint reusable by Core and Pro extensions
     public static func complete(systemPrompt: String, userPrompt: String, config: AIRequestConfig, expectJSON: Bool) async throws -> String {
-        switch config.provider {
-        case .gemini:
-            return try await callGemini(systemPrompt: systemPrompt, userPrompt: userPrompt, config: config, expectJSON: expectJSON)
-        case .claude:
-            return try await callClaude(systemPrompt: systemPrompt, userPrompt: userPrompt, config: config)
-        case .openai:
-            return try await callOpenAICompatible(
-                baseURL: config.oauthSettings.customAPIBaseURL.isEmpty ? "https://api.openai.com" : config.oauthSettings.customAPIBaseURL,
-                extraHeaders: [:],
-                systemPrompt: systemPrompt,
-                userPrompt: userPrompt,
-                config: config,
-                expectJSON: expectJSON
-            )
-        case .openrouter:
-            return try await callOpenAICompatible(
-                baseURL: "https://openrouter.ai/api",
-                extraHeaders: ["HTTP-Referer": "https://github.com/quillpress", "X-Title": "QuillPress"],
-                systemPrompt: systemPrompt,
-                userPrompt: userPrompt,
-                config: config,
-                expectJSON: expectJSON
-            )
-        case .ollama:
-            return try await callOllama(systemPrompt: systemPrompt, userPrompt: userPrompt, config: config, expectJSON: expectJSON)
+        try await withOAuthRefreshIfNeeded(config: config) { activeConfig in
+            switch activeConfig.provider {
+            case .gemini:
+                return try await callGemini(systemPrompt: systemPrompt, userPrompt: userPrompt, config: activeConfig, expectJSON: expectJSON)
+            case .claude:
+                return try await callClaude(systemPrompt: systemPrompt, userPrompt: userPrompt, config: activeConfig)
+            case .openai:
+                return try await callOpenAICompatible(
+                    baseURL: normalizedBaseURL(activeConfig.oauthSettings.customAPIBaseURL, defaultValue: "https://api.openai.com"),
+                    extraHeaders: [:],
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    config: activeConfig,
+                    expectJSON: expectJSON
+                )
+            case .openrouter:
+                return try await callOpenAICompatible(
+                    baseURL: "https://openrouter.ai/api",
+                    extraHeaders: ["HTTP-Referer": "https://github.com/arunpd/quillpress", "X-Title": "QuillPress"],
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    config: activeConfig,
+                    expectJSON: expectJSON
+                )
+            case .ollama:
+                return try await callOllama(systemPrompt: systemPrompt, userPrompt: userPrompt, config: activeConfig, expectJSON: expectJSON)
+            }
         }
     }
 
@@ -263,13 +319,16 @@ public enum AIService {
         guard !secret.isEmpty else {
             throw NSError(domain: "QuillPress.AI", code: 401, userInfo: [NSLocalizedDescriptionKey: "Add a Gemini API Key or Sign In via OAuth in Preferences (⌘,)."])
         }
-        let model = config.model.isEmpty ? AIProvider.gemini.defaultModel : config.model
-        let urlStr = config.authMode == .oauth
-            ? "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent"
-            : "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(secret)"
-        guard let url = URL(string: urlStr) else {
-            throw NSError(domain: "QuillPress.AI", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid Gemini endpoint."])
-        }
+        let rawModel = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = rawModel.isEmpty ? AIProvider.gemini.defaultModel : rawModel
+        let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
+        let query = config.authMode == .oauth ? [] : [URLQueryItem(name: "key", value: secret)]
+        let url = try buildURL(
+            "https://generativelanguage.googleapis.com",
+            path: "/v1beta/models/\(encodedModel):generateContent",
+            queryItems: query,
+            errorMessage: "Invalid Gemini endpoint or model name."
+        )
 
         var genConfig: [String: Any] = ["temperature": 0.4]
         if expectJSON && !config.useWebGrounding {
@@ -299,8 +358,8 @@ public enum AIService {
         guard !secret.isEmpty else {
             throw NSError(domain: "QuillPress.AI", code: 401, userInfo: [NSLocalizedDescriptionKey: "Add a Claude API Key or connect via OAuth/OpenRouter in Preferences (⌘,)."])
         }
-        let base = config.oauthSettings.customAPIBaseURL.isEmpty ? "https://api.anthropic.com" : config.oauthSettings.customAPIBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let url = URL(string: "\(base)/v1/messages")!
+        let base = normalizedBaseURL(config.oauthSettings.customAPIBaseURL, defaultValue: "https://api.anthropic.com")
+        let url = try buildURL(base, path: "/v1/messages", errorMessage: "Invalid Anthropic API Base URL.")
         let model = config.model.isEmpty ? AIProvider.claude.defaultModel : config.model
         let body: [String: Any] = [
             "model": model,
@@ -335,8 +394,8 @@ public enum AIService {
         guard !secret.isEmpty else {
             throw NSError(domain: "QuillPress.AI", code: 401, userInfo: [NSLocalizedDescriptionKey: "Configure \(config.provider.rawValue) credentials in Preferences (⌘,)."])
         }
-        let trimmedBase = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let url = URL(string: "\(trimmedBase)/v1/chat/completions")!
+        let trimmedBase = normalizedBaseURL(baseURL, defaultValue: "https://api.openai.com")
+        let url = try buildURL(trimmedBase, path: "/v1/chat/completions", errorMessage: "Invalid \(config.provider.rawValue) API Base URL.")
         let model = config.model.isEmpty ? config.provider.defaultModel : config.model
         var body: [String: Any] = [
             "model": model,
@@ -361,10 +420,8 @@ public enum AIService {
     }
 
     private static func callOllama(systemPrompt: String, userPrompt: String, config: AIRequestConfig, expectJSON: Bool) async throws -> String {
-        let base = config.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "http://localhost:11434" : config.ollamaBaseURL
-        guard let url = URL(string: "\(base.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/api/chat") else {
-            throw NSError(domain: "QuillPress.AI", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid Ollama base URL."])
-        }
+        let base = normalizedBaseURL(config.ollamaBaseURL, defaultValue: "http://localhost:11434")
+        let url = try buildURL(base, path: "/api/chat", errorMessage: "Invalid Ollama base URL.")
         let model = config.model.isEmpty ? AIProvider.ollama.defaultModel : config.model
         var body: [String: Any] = [
             "model": model,
@@ -414,13 +471,62 @@ public enum AIService {
         return result
     }
 
-    private static func decodeArticleJSON(_ raw: String) throws -> AIGeneratedArticle {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}") {
-            cleaned = String(cleaned[start...end])
+    /// Safely extracts the first balanced JSON object from raw AI output (handles markdown fences, leading prose, or inverted braces without trapping)
+    static func extractBalancedJSONObject(from raw: String) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // If a ```json ... ``` or ``` ... ``` fenced block is present, prefer its inner contents
+        if let regex = try? NSRegularExpression(pattern: #"```(?:json)?\s*([\s\S]*?)```"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let r = Range(match.range(at: 1), in: text) {
+            let fenced = String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if fenced.contains("{") {
+                text = fenced
+            }
         }
-        guard let data = cleaned.data(using: .utf8) else {
-            throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not encode AI output as UTF-8."])
+
+        // Scan for balanced top-level `{ ... }` objects respecting JSON string escapes
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            if text[idx] == "{" {
+                var depth = 0
+                var inString = false
+                var escaped = false
+                var cur = idx
+                while cur < text.endIndex {
+                    let ch = text[cur]
+                    if inString {
+                        if escaped {
+                            escaped = false
+                        } else if ch == "\\" {
+                            escaped = true
+                        } else if ch == "\"" {
+                            inString = false
+                        }
+                    } else {
+                        if ch == "\"" {
+                            inString = true
+                        } else if ch == "{" {
+                            depth += 1
+                        } else if ch == "}" {
+                            depth -= 1
+                            if depth == 0 {
+                                return String(text[idx...cur])
+                            }
+                        }
+                    }
+                    cur = text.index(after: cur)
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        return nil
+    }
+
+    static func decodeArticleJSON(_ raw: String) throws -> AIGeneratedArticle {
+        guard let jsonStr = extractBalancedJSONObject(from: raw),
+              let data = jsonStr.data(using: .utf8) else {
+            throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "AI response did not contain a valid JSON article object. Try running again."])
         }
         let decoded = try JSONDecoder().decode(AIGeneratedArticle.self, from: data)
         return AIGeneratedArticle(

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 @MainActor
 @Observable
@@ -9,6 +10,7 @@ public final class AppState {
     public var selectedSection: SidebarSection = .drafts
     public var selectedDraftId: UUID? = nil
     public var searchText: String = ""
+    public var wireSearchText: String = ""
     public var isFocusMode: Bool = false
     public var studioTheme: StudioTheme = .paper
 
@@ -18,6 +20,12 @@ public final class AppState {
     public var showCommandPalette: Bool = false
     public var showBriefGeneratorSheet: Bool = false
     public var triggerEditorRevision: Int = 0
+
+    // Observable Keychain/Settings revision ticks & cached credential state (avoids sync Keychain IPC in SwiftUI body)
+    public var authRevision: Int = 0
+    public var licenseRevision: Int = 0
+    public private(set) var oauthConnectedProviders: Set<AIProvider> = []
+    public private(set) var apiKeyConfiguredProviders: Set<AIProvider> = []
 
     // Connected WordPress Blogs (100% standalone, empty on fresh install)
     public var sites: [WPSiteConfig] = []
@@ -50,6 +58,7 @@ public final class AppState {
     public var isSyncing: Bool = false
 
     private let stateFileURL: URL
+    @ObservationIgnored private var pendingSaveTask: Task<Void, Never>?
 
     public var palette: EditorialPalette { studioTheme.palette }
 
@@ -85,13 +94,41 @@ public final class AppState {
         return provider.suggestedModels
     }
 
-    func isOAuthConnected(for provider: AIProvider) -> Bool {
-        !KeychainHelper.read(account: provider.oauthAccessTokenAccount).isEmpty
+    public func isOAuthConnected(for provider: AIProvider) -> Bool {
+        _ = authRevision
+        return oauthConnectedProviders.contains(provider)
     }
 
-    func hasAICredentialsConfigured() -> Bool {
+    public func hasAICredentialsConfigured() -> Bool {
+        _ = authRevision
         if selectedProvider == .ollama { return true }
-        return !currentAIConfig().effectiveSecret.isEmpty
+        return activeAuthMode == .oauth
+            ? oauthConnectedProviders.contains(selectedProvider)
+            : apiKeyConfiguredProviders.contains(selectedProvider)
+    }
+
+    public func refreshCredentialCache() {
+        var oauthSet = Set<AIProvider>()
+        var apiSet = Set<AIProvider>()
+        for provider in AIProvider.allCases where provider != .ollama {
+            if !KeychainHelper.read(account: provider.oauthAccessTokenAccount).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                oauthSet.insert(provider)
+            }
+            if !KeychainHelper.read(account: provider.apiKeyKeychainAccount).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                apiSet.insert(provider)
+            }
+        }
+        oauthConnectedProviders = oauthSet
+        apiKeyConfiguredProviders = apiSet
+        authRevision += 1
+    }
+
+    public func markAuthChanged() {
+        refreshCredentialCache()
+    }
+
+    public func markLicenseChanged() {
+        licenseRevision += 1
     }
 
     var activeSiteDrafts: [ArticleDraft] {
@@ -116,19 +153,50 @@ public final class AppState {
 
     public var freshWireItems: [NewsWireItem] {
         let base = wireItems.filter { $0.state == .fresh }
-        guard !searchText.trimmingCharacters(in: .whitespaces).isEmpty else { return base }
-        let q = searchText.lowercased()
+        let q = wireSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return base }
         return base.filter { $0.title.lowercased().contains(q) || $0.summary.lowercased().contains(q) || $0.feedName.lowercased().contains(q) }
+    }
+
+    public func draftIndex(for id: UUID) -> Int? {
+        drafts.firstIndex(where: { $0.id == id })
+    }
+
+    public func draft(for id: UUID) -> ArticleDraft? {
+        guard let idx = draftIndex(for: id) else { return nil }
+        return drafts[idx]
+    }
+
+    public func mutateDraft(id: UUID, saveImmediately: Bool = false, _ mutate: (inout ArticleDraft) -> Void) {
+        guard let idx = draftIndex(for: id) else { return }
+        mutate(&drafts[idx])
+        if saveImmediately {
+            saveStateImmediately()
+        } else {
+            saveState()
+        }
+    }
+
+    /// Safe UUID-backed SwiftUI Binding that never crashes with Index-Out-Of-Range even if drafts shift or delete
+    public func draftBinding(for id: UUID) -> Binding<ArticleDraft> {
+        Binding(
+            get: { self.draft(for: id) ?? ArticleDraft.empty(siteId: self.activeSite?.id) },
+            set: { updated in
+                if let idx = self.draftIndex(for: id) {
+                    self.drafts[idx] = updated
+                }
+            }
+        )
     }
 
     public var selectedDraftIndex: Int? {
         guard let id = selectedDraftId else { return nil }
-        return drafts.firstIndex(where: { $0.id == id })
+        return draftIndex(for: id)
     }
 
-    var selectedDraft: ArticleDraft? {
-        guard let idx = selectedDraftIndex else { return nil }
-        return drafts[idx]
+    public var selectedDraft: ArticleDraft? {
+        guard let id = selectedDraftId else { return nil }
+        return draft(for: id)
     }
 
     private func filterBySearch(_ items: [ArticleDraft]) -> [ArticleDraft] {
@@ -147,6 +215,7 @@ public final class AppState {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.stateFileURL = dir.appendingPathComponent("studio-state.json")
         loadState()
+        refreshCredentialCache()
     }
 
     func loadState() {
@@ -172,7 +241,24 @@ public final class AppState {
         selectedDraftId = activeDraftsList.first?.id
     }
 
-    func saveState() {
+    /// Debounced persistence for frequent edits (keystrokes / WYSIWYG typing)
+    public func saveState() {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.writeStateSnapshotToDisk()
+        }
+    }
+
+    /// Immediate persistence for structural mutations (publish, delete, blog connect/disconnect, theme change)
+    public func saveStateImmediately() {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
+        writeStateSnapshotToDisk()
+    }
+
+    private func writeStateSnapshotToDisk() {
         let snapshot = PersistedStudioState(
             sites: sites,
             activeSiteId: activeSiteId,
@@ -190,14 +276,17 @@ public final class AppState {
             houseStylePrompt: houseStylePrompt,
             studioTheme: studioTheme
         )
-        if let data = try? JSONEncoder().encode(snapshot) {
-            try? data.write(to: stateFileURL, options: .atomic)
+        let targetURL = stateFileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
         }
     }
 
     func setTheme(_ theme: StudioTheme) {
         studioTheme = theme
-        saveState()
+        saveStateImmediately()
     }
 
     func currentAIConfig(overrideGrounding: Bool? = nil) -> AIRequestConfig {
@@ -243,7 +332,7 @@ public final class AppState {
             sites.append(newSite)
             activeSiteId = newSite.id
             showAddBlogSheet = false
-            saveState()
+            saveStateImmediately()
             await syncWordPress()
             showToast("Connected \(newSite.name) as \(conn.displayName)")
             return true
@@ -275,7 +364,7 @@ public final class AppState {
             sites.append(savedSite)
             activeSiteId = savedSite.id
             showAddBlogSheet = false
-            saveState()
+            saveStateImmediately()
             await syncWordPress()
             showToast("Signed in to \(savedSite.name) as \(result.displayName)")
             return true
@@ -288,7 +377,7 @@ public final class AppState {
     func switchActiveSite(_ site: WPSiteConfig) {
         activeSiteId = site.id
         selectedDraftId = activeDraftsList.first?.id
-        saveState()
+        saveStateImmediately()
         Task { await syncWordPress() }
     }
 
@@ -300,7 +389,7 @@ public final class AppState {
             activeSiteId = sites.first?.id
             selectedDraftId = activeDraftsList.first?.id
         }
-        saveState()
+        saveStateImmediately()
         showToast("Removed \(site.name)")
     }
 
@@ -317,6 +406,7 @@ public final class AppState {
                 KeychainHelper.save(refresh, account: provider.oauthRefreshTokenAccount)
             }
             activeAuthMode = .oauth
+            markAuthChanged()
             showToast("Connected \(provider.rawValue) via OAuth 2.0")
             await refreshLiveAIModels()
         } catch {
@@ -327,6 +417,7 @@ public final class AppState {
     func disconnectOAuthForSelectedProvider() {
         KeychainHelper.save("", account: selectedProvider.oauthAccessTokenAccount)
         KeychainHelper.save("", account: selectedProvider.oauthRefreshTokenAccount)
+        markAuthChanged()
         showToast("Disconnected \(selectedProvider.rawValue) OAuth")
     }
 
@@ -340,7 +431,7 @@ public final class AppState {
             if let first = models.first, !models.contains(selectedModel) {
                 selectedModel = first
             }
-            saveState()
+            saveStateImmediately()
             showToast("Loaded \(models.count) models for \(provider.rawValue)")
         } catch {
             errorToast = error.localizedDescription
@@ -349,7 +440,8 @@ public final class AppState {
 
     // MARK: - Story Creation & AI Drafting
 
-    public func createNewStory() {
+    @discardableResult
+    public func createNewStory() -> UUID {
         var draft = ArticleDraft.empty(siteId: activeSite?.id)
         if let firstCat = categories.first {
             draft.categoryIds = [firstCat.id]
@@ -358,7 +450,8 @@ public final class AppState {
         selectedSection = .drafts
         selectedDraftId = draft.id
         triggerEditorRevision += 1
-        saveState()
+        saveStateImmediately()
+        return draft.id
     }
 
     func duplicateDraft(_ draft: ArticleDraft) {
@@ -373,25 +466,43 @@ public final class AppState {
         copy.updatedAt = Date()
         drafts.insert(copy, at: 0)
         selectedDraftId = copy.id
-        saveState()
+        saveStateImmediately()
         showToast("Duplicated story")
     }
 
     func deleteDraft(_ draft: ArticleDraft) {
         drafts.removeAll { $0.id == draft.id }
         if selectedDraftId == draft.id {
-            selectedDraftId = activeDraftsList.first?.id
+            switch selectedSection {
+            case .scheduled:
+                selectedDraftId = scheduledDrafts.first?.id
+            case .published:
+                selectedDraftId = publishedDrafts.first?.id
+            default:
+                selectedDraftId = activeDraftsList.first?.id
+            }
         }
-        saveState()
+        saveStateImmediately()
     }
 
-    public func draftFromURLIntoCurrentStory(sourceURL: String, angle: String, pastedNotes: String, publishNow: Bool = false) async {
-        if selectedDraftIndex == nil {
-            createNewStory()
+    private func normalizedSourceURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
+            return trimmed
         }
-        guard let idx = selectedDraftIndex else { return }
+        return "https://\(trimmed)"
+    }
 
-        let trimmedURL = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    public func draftFromURLIntoCurrentStory(
+        sourceURL: String,
+        angle: String,
+        pastedNotes: String,
+        publishNow: Bool = false,
+        createNewDraft: Bool = false
+    ) async {
+        let targetDraftId: UUID? = createNewDraft ? nil : selectedDraftId
+        let trimmedURL = normalizedSourceURL(sourceURL)
         let trimmedNotes = pastedNotes.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAngle = angle.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -423,10 +534,19 @@ public final class AppState {
                 config: currentAIConfig(overrideGrounding: shouldGround)
             )
 
-            applyGenerated(generated, toIndex: idx, sourceURL: trimmedURL, sourceName: URL(string: trimmedURL)?.host ?? (trimmedNotes.isEmpty ? "AI Brief" : "Pasted Notes"), remoteOG: extracted?.ogImageURL)
+            // Resolve or create the target draft ONLY after generation succeeds (no orphan drafts on error, no stale index)
+            let resolvedId: UUID
+            if let existingId = targetDraftId, draftIndex(for: existingId) != nil {
+                resolvedId = existingId
+            } else {
+                resolvedId = createNewStory()
+            }
+
+            let sourceHost = URL(string: trimmedURL)?.host ?? (trimmedNotes.isEmpty ? "AI Brief" : "Pasted Notes")
+            applyGenerated(generated, toDraftId: resolvedId, sourceURL: trimmedURL, sourceName: sourceHost, remoteOG: extracted?.ogImageURL)
 
             if publishNow {
-                await publishSelectedDraft(targetWPStatus: "publish", scheduledDate: nil)
+                await publishDraft(id: resolvedId, targetWPStatus: "publish", scheduledDate: nil)
             } else {
                 let wc = extracted?.text.split(whereSeparator: \.isWhitespace).count ?? 0
                 showToast(wc > 0 ? "Drafted from \(wc)-word source — ready to refine" : "Story drafted with \(selectedModel)")
@@ -437,9 +557,6 @@ public final class AppState {
     }
 
     public func generateFromWireItem(_ item: NewsWireItem, publishNow: Bool = false) async {
-        createNewStory()
-        guard let idx = selectedDraftIndex else { return }
-
         setBusy("Reading wire story...", step: "Fetching \(item.feedName)")
         defer { clearBusy() }
         do {
@@ -459,24 +576,27 @@ public final class AppState {
                 config: currentAIConfig(overrideGrounding: (extracted == nil) && useWebGrounding)
             )
 
-            applyGenerated(generated, toIndex: idx, sourceURL: item.link, sourceName: item.feedName, remoteOG: extracted?.ogImageURL)
+            let targetId = createNewStory()
+            applyGenerated(generated, toDraftId: targetId, sourceURL: normalizedSourceURL(item.link), sourceName: item.feedName, remoteOG: extracted?.ogImageURL)
             if let wIdx = wireItems.firstIndex(where: { $0.link == item.link }) {
                 wireItems[wIdx].state = .drafted
             }
-            saveState()
+            saveStateImmediately()
 
             if publishNow {
-                await publishSelectedDraft(targetWPStatus: "publish", scheduledDate: nil)
+                await publishDraft(id: targetId, targetWPStatus: "publish", scheduledDate: nil)
             } else {
-                showToast("Drafted \"\(drafts[idx].title)\"")
+                let title = draft(for: targetId)?.title ?? generated.headline
+                showToast("Drafted \"\(title)\"")
             }
         } catch {
             errorToast = error.localizedDescription
         }
     }
 
-    public func rewriteSelectedPassage(_ passage: String, instruction: String) async throws -> String {
-        let headline = selectedDraft?.title ?? "Article"
+    public func rewriteSelectedPassage(_ passage: String, instruction: String, draftId: UUID? = nil) async throws -> String {
+        let targetDraft = draftId.flatMap { draft(for: $0) } ?? selectedDraft
+        let headline = targetDraft?.title ?? "Article"
         return try await StudioExtensionRegistry.shared.provider.rewritePassage(
             selectedText: passage,
             instruction: instruction,
@@ -486,16 +606,24 @@ public final class AppState {
     }
 
     func runWholeDraftAIAssist(instruction: String) async {
-        guard let idx = selectedDraftIndex else { return }
+        guard let targetId = selectedDraftId, let snapshot = draft(for: targetId) else { return }
         setBusy("Polishing story...", step: "\(selectedModel) is applying your edit")
         defer { clearBusy() }
         do {
             let updated = try await AIService.assistEditor(
                 instruction: instruction,
-                currentDraft: drafts[idx],
+                currentDraft: snapshot,
                 config: currentAIConfig(overrideGrounding: false)
             )
-            applyGenerated(updated, toIndex: idx, sourceURL: drafts[idx].sourceURL, sourceName: drafts[idx].sourceName, remoteOG: drafts[idx].remoteFeaturedImageURL)
+            // Re-resolve by UUID in case drafts shifted while awaiting AI
+            guard let current = draft(for: targetId) else { return }
+            applyGenerated(
+                updated,
+                toDraftId: targetId,
+                sourceURL: current.sourceURL,
+                sourceName: current.sourceName,
+                remoteOG: current.remoteFeaturedImageURL
+            )
             showToast("Updated story with \(selectedModel)")
         } catch {
             errorToast = error.localizedDescription
@@ -503,7 +631,12 @@ public final class AppState {
     }
 
     func stripAllLongDashesInSelected() {
-        guard let idx = selectedDraftIndex else { return }
+        guard let targetId = selectedDraftId else { return }
+        stripAllLongDashes(in: targetId)
+    }
+
+    func stripAllLongDashes(in draftId: UUID) {
+        guard let idx = draftIndex(for: draftId) else { return }
         drafts[idx].title = EditorialHTMLConverter.stripLongDashes(drafts[idx].title)
         drafts[idx].excerpt = EditorialHTMLConverter.stripLongDashes(drafts[idx].excerpt)
         drafts[idx].htmlBody = EditorialHTMLConverter.stripLongDashes(drafts[idx].htmlBody)
@@ -512,11 +645,12 @@ public final class AppState {
         drafts[idx].metaDescription = EditorialHTMLConverter.stripLongDashes(drafts[idx].metaDescription)
         drafts[idx].updatedAt = Date()
         triggerEditorRevision += 1
-        saveState()
+        saveStateImmediately()
         showToast("Removed all em-dashes and en-dashes")
     }
 
-    private func applyGenerated(_ gen: AIGeneratedArticle, toIndex idx: Int, sourceURL: String, sourceName: String, remoteOG: String?) {
+    private func applyGenerated(_ gen: AIGeneratedArticle, toDraftId draftId: UUID, sourceURL: String, sourceName: String, remoteOG: String?) {
+        guard let idx = draftIndex(for: draftId) else { return }
         drafts[idx].title = gen.headline
         drafts[idx].slug = EditorialHTMLConverter.slugify(gen.slug.isEmpty ? gen.headline : gen.slug)
         drafts[idx].excerpt = gen.excerpt
@@ -535,7 +669,7 @@ public final class AppState {
         }
         drafts[idx].updatedAt = Date()
         triggerEditorRevision += 1
-        saveState()
+        saveStateImmediately()
     }
 
     // MARK: - News Wire
@@ -584,14 +718,19 @@ public final class AppState {
                     drafts.append(post)
                 }
             }
-            saveState()
+            saveStateImmediately()
         } catch {
             errorToast = error.localizedDescription
         }
     }
 
     func publishSelectedDraft(targetWPStatus: String, scheduledDate: Date?) async {
-        guard let idx = selectedDraftIndex else { return }
+        guard let targetId = selectedDraftId else { return }
+        await publishDraft(id: targetId, targetWPStatus: targetWPStatus, scheduledDate: scheduledDate)
+    }
+
+    func publishDraft(id draftId: UUID, targetWPStatus: String, scheduledDate: Date?) async {
+        guard let snapshot = draft(for: draftId) else { return }
         guard let site = activeSite else {
             errorToast = "Connect a WordPress blog first to publish."
             showAddBlogSheet = true
@@ -615,25 +754,36 @@ public final class AppState {
 
         do {
             let result = try await WordPressService.publishOrUpdatePost(
-                draft: drafts[idx],
+                draft: snapshot,
                 targetWPStatus: targetWPStatus,
                 scheduledDate: scheduledDate,
                 site: site,
-                appPassword: pass
+                appPassword: pass,
+                includeCustomEditorialMeta: StudioExtensionRegistry.shared.has(.customEditorialMeta)
             )
-            drafts[idx].remoteWPId = result.postId
-            drafts[idx].publishedURL = result.link
-            drafts[idx].slug = result.slug
-            drafts[idx].scheduledDate = scheduledDate
-            switch targetWPStatus {
-            case "publish": drafts[idx].status = .published
-            case "future": drafts[idx].status = .scheduled
-            case "pending": drafts[idx].status = .pendingReview
-            default: drafts[idx].status = .wpDraft
+            // Re-resolve by UUID after await
+            if let idx = draftIndex(for: draftId) {
+                drafts[idx].remoteWPId = result.postId
+                drafts[idx].publishedURL = result.link
+                drafts[idx].slug = result.slug
+                drafts[idx].scheduledDate = scheduledDate
+                if let uploadedMediaId = result.featuredMediaId {
+                    drafts[idx].featuredMediaId = uploadedMediaId
+                }
+                if drafts[idx].htmlBody != result.resolvedHTML {
+                    drafts[idx].htmlBody = result.resolvedHTML
+                    triggerEditorRevision += 1
+                }
+                switch targetWPStatus {
+                case "publish": drafts[idx].status = .published
+                case "future": drafts[idx].status = .scheduled
+                case "pending": drafts[idx].status = .pendingReview
+                default: drafts[idx].status = .wpDraft
+                }
+                drafts[idx].updatedAt = Date()
             }
-            drafts[idx].updatedAt = Date()
             showPublishSheet = false
-            saveState()
+            saveStateImmediately()
 
             let linkURL = URL(string: result.link)
             showToast(targetWPStatus == "publish" ? "Published live on \(site.name)!" : "Saved to \(site.name) (\(targetWPStatus))", actionURL: linkURL)

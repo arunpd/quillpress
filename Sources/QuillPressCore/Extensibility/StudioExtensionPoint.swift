@@ -54,7 +54,7 @@ public protocol StudioExtensionProvider: AnyObject {
     func makeDiscoveryWireView(state: AppState) -> AnyView?
 
     /// Optional Live Google SERP + Social Card preview view inside PublishSheet
-    func makePublishPreviewCards(state: AppState, draftIndex: Int, siteHost: String, permalink: String) -> AnyView?
+    func makePublishPreviewCards(state: AppState, draftId: UUID, siteHost: String, permalink: String) -> AnyView?
 
     /// Optional Pro License & Team Settings tab inside Preferences
     func makeLicenseSettingsTab(state: AppState) -> AnyView?
@@ -93,7 +93,7 @@ public final class CommunityExtensionProvider: StudioExtensionProvider {
     }
 
     public func makeDiscoveryWireView(state: AppState) -> AnyView? { nil }
-    public func makePublishPreviewCards(state: AppState, draftIndex: Int, siteHost: String, permalink: String) -> AnyView? { nil }
+    public func makePublishPreviewCards(state: AppState, draftId: UUID, siteHost: String, permalink: String) -> AnyView? { nil }
     public func makeLicenseSettingsTab(state: AppState) -> AnyView? { nil }
 }
 

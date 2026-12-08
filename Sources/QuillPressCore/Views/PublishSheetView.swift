@@ -3,24 +3,29 @@ import SwiftUI
 /// Ghost / Substack-inspired Pre-Flight Publish Sheet with Live Google SERP & Social Card Previews
 struct PublishSheetView: View {
     @Bindable var state: AppState
-    let draftIndex: Int
+    let draftId: UUID
     @Environment(\.dismiss) private var dismiss
 
-    enum PublishMode: String, CaseIterable, Identifiable {
+    enum PublishMode: String, CaseIterable, Identifiable, Hashable {
         case publishNow = "Publish Now"
         case wpDraft = "WP Draft"
-        case pending = "Submit Review"
+        case pending = "Review"
         case schedule = "Schedule"
         var id: String { rawValue }
+    }
+
+    private enum FocusTarget: Hashable {
+        case slug, meta, takeaways, spotlight
     }
 
     @State private var mode: PublishMode = .publishNow
     @State private var scheduledDate = Date().addingTimeInterval(3600)
     @State private var showEditorialExtras = false
+    @FocusState private var focusedField: FocusTarget?
 
     private var palette: EditorialPalette { state.palette }
-    private var draft: ArticleDraft { state.drafts[draftIndex] }
-    private var binding: Binding<ArticleDraft> { $state.drafts[draftIndex] }
+    private var draft: ArticleDraft { state.draft(for: draftId) ?? ArticleDraft.empty(siteId: state.activeSite?.id) }
+    private var binding: Binding<ArticleDraft> { state.draftBinding(for: draftId) }
 
     private var siteHost: String {
         state.activeSite?.hostLabel ?? "yourblog.com"
@@ -62,7 +67,7 @@ struct PublishSheetView: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 18)
+            .padding(.vertical, 16)
             .background(palette.sidebarBg)
 
             Rectangle().fill(palette.hairline).frame(height: 1)
@@ -71,11 +76,11 @@ struct PublishSheetView: View {
             HStack(alignment: .top, spacing: 0) {
                 // LEFT: Readiness & Pro Live Previews (Google SERP + Social Cards)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 14) {
                         readinessCard
                         if let proPreviews = StudioExtensionRegistry.shared.provider.makePublishPreviewCards(
                             state: state,
-                            draftIndex: draftIndex,
+                            draftId: draftId,
                             siteHost: siteHost,
                             permalink: fullPermalink
                         ) {
@@ -84,7 +89,7 @@ struct PublishSheetView: View {
                             corePublishSummaryCard
                         }
                     }
-                    .padding(22)
+                    .padding(20)
                 }
                 .frame(maxWidth: .infinity)
                 .background(palette.canvasBg)
@@ -93,16 +98,15 @@ struct PublishSheetView: View {
 
                 // RIGHT: Publishing Controls, Slug, Categories & Meta
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        // Destination Status Picker
+                    VStack(alignment: .leading, spacing: 16) {
+                        // Bespoke Editorial Segmented Control
                         VStack(alignment: .leading, spacing: 8) {
                             sectionLabel("Publishing Action")
-                            Picker("", selection: $mode) {
-                                ForEach(PublishMode.allCases) { m in
-                                    Text(m.rawValue).tag(m)
-                                }
-                            }
-                            .pickerStyle(.segmented)
+                            EditorialSegmentedControl(
+                                options: PublishMode.allCases,
+                                selection: $mode,
+                                palette: palette
+                            ) { $0.rawValue }
 
                             if mode == .schedule {
                                 DatePicker("Publish Date & Time", selection: $scheduledDate, in: Date()..., displayedComponents: [.date, .hourAndMinute])
@@ -117,8 +121,9 @@ struct PublishSheetView: View {
                                 sectionLabel("URL Slug")
                                 Spacer()
                                 Button("Auto from Title") {
-                                    state.drafts[draftIndex].slug = EditorialHTMLConverter.slugify(draft.title)
-                                    state.saveState()
+                                    state.mutateDraft(id: draftId, saveImmediately: true) { d in
+                                        d.slug = EditorialHTMLConverter.slugify(d.title)
+                                    }
                                 }
                                 .buttonStyle(.plain)
                                 .font(.system(size: 11, weight: .medium))
@@ -127,6 +132,8 @@ struct PublishSheetView: View {
                             TextField("article-url-slug", text: binding.slug)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 13, design: .monospaced))
+                                .foregroundStyle(palette.inkPrimary)
+                                .focused($focusedField, equals: .slug)
                                 .padding(9)
                                 .background(palette.cardBg)
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -144,6 +151,8 @@ struct PublishSheetView: View {
                             }
                             TextEditor(text: binding.metaDescription)
                                 .font(.system(size: 12.5))
+                                .foregroundStyle(palette.inkPrimary)
+                                .focused($focusedField, equals: .meta)
                                 .frame(height: 68)
                                 .scrollContentBackground(.hidden)
                                 .padding(8)
@@ -152,30 +161,35 @@ struct PublishSheetView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                         }
 
-                        // Categories
+                        // Categories (True intrinsic-width FlowLayout — zero bloated 2-line capsules)
                         if !state.categories.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 sectionLabel("Categories")
-                                FlowWrap(items: Array(state.categories.prefix(16))) { cat in
-                                    let selected = draft.categoryIds.contains(cat.id)
-                                    Button {
-                                        if selected {
-                                            state.drafts[draftIndex].categoryIds.removeAll { $0 == cat.id }
-                                        } else {
-                                            state.drafts[draftIndex].categoryIds.append(cat.id)
+                                EditorialFlowLayout(spacing: 6, rowSpacing: 7) {
+                                    ForEach(Array(state.categories.prefix(16))) { cat in
+                                        let selected = draft.categoryIds.contains(cat.id)
+                                        Button {
+                                            state.mutateDraft(id: draftId, saveImmediately: true) { d in
+                                                if selected {
+                                                    d.categoryIds.removeAll { $0 == cat.id }
+                                                } else {
+                                                    d.categoryIds.append(cat.id)
+                                                }
+                                            }
+                                        } label: {
+                                            Text(cat.name)
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .lineLimit(1)
+                                                .fixedSize()
+                                                .foregroundStyle(selected ? Color.white : palette.inkPrimary)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 5)
+                                                .background(selected ? palette.accentFill : palette.cardBg)
+                                                .clipShape(Capsule())
+                                                .overlay(Capsule().stroke(selected ? Color.clear : palette.hairline, lineWidth: 1))
                                         }
-                                        state.saveState()
-                                    } label: {
-                                        Text(cat.name)
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(selected ? Color.white : palette.inkPrimary)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 5)
-                                            .background(selected ? palette.accent : palette.cardBg)
-                                            .clipShape(Capsule())
-                                            .overlay(Capsule().stroke(selected ? Color.clear : palette.hairline, lineWidth: 1))
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -189,6 +203,8 @@ struct PublishSheetView: View {
                                         .foregroundStyle(palette.inkMuted)
                                     TextEditor(text: binding.keyTakeaways)
                                         .font(.system(size: 12))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .focused($focusedField, equals: .takeaways)
                                         .frame(height: 66)
                                         .scrollContentBackground(.hidden)
                                         .padding(6)
@@ -202,6 +218,8 @@ struct PublishSheetView: View {
                                     TextField("One standout statistic or insight…", text: binding.spotlightFact)
                                         .textFieldStyle(.plain)
                                         .font(.system(size: 12.5))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .focused($focusedField, equals: .spotlight)
                                         .padding(8)
                                         .background(palette.cardBg)
                                         .clipShape(RoundedRectangle(cornerRadius: 7))
@@ -213,9 +231,9 @@ struct PublishSheetView: View {
                             }
                         }
                     }
-                    .padding(22)
+                    .padding(20)
                 }
-                .frame(width: 380)
+                .frame(width: 390)
                 .background(palette.listBg)
             }
 
@@ -247,7 +265,7 @@ struct PublishSheetView: View {
                     case .schedule: wpStatus = "future"
                     }
                     let sched = mode == .schedule ? scheduledDate : nil
-                    Task { await state.publishSelectedDraft(targetWPStatus: wpStatus, scheduledDate: sched) }
+                    Task { await state.publishDraft(id: draftId, targetWPStatus: wpStatus, scheduledDate: sched) }
                 } label: {
                     HStack(spacing: 6) {
                         if state.isBusy {
@@ -263,8 +281,18 @@ struct PublishSheetView: View {
             .padding(.vertical, 14)
             .background(palette.sidebarBg)
         }
-        .frame(width: 860, height: 610)
+        .frame(width: 880, height: 660)
         .preferredColorScheme(state.studioTheme.colorScheme)
+        .onAppear {
+            // Clear automatic macOS first-responder text selection on URL Slug
+            DispatchQueue.main.async {
+                focusedField = nil
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+        }
+        .onChange(of: state.draftIndex(for: draftId)) { _, newIdx in
+            if newIdx == nil { dismiss() }
+        }
     }
 
     private var primaryCTALabel: String {
@@ -285,19 +313,23 @@ struct PublishSheetView: View {
 
     private var readinessCard: some View {
         HStack(spacing: 16) {
-            ReadinessRing(score: draft.readinessScore, palette: palette, size: 52)
-            VStack(alignment: .leading, spacing: 5) {
+            ReadinessRing(score: draft.readinessScore, palette: palette, size: 50)
+            VStack(alignment: .leading, spacing: 7) {
                 Text("Editorial & Human-Voice Readiness")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(palette.inkPrimary)
-                HStack(spacing: 12) {
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+                    alignment: .leading,
+                    spacing: 5
+                ) {
                     checkPill("Human voice", ok: draft.longDashCount == 0)
                     checkPill("\(draft.wordCount) words", ok: draft.wordCount >= 300)
                     checkPill("\(draft.headingCount) headings", ok: draft.headingCount >= 2)
                     checkPill("Cover image", ok: draft.featuredImageLocalPath != nil || draft.remoteFeaturedImageURL != nil || draft.featuredMediaId != nil)
                 }
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
         .padding(14)
         .background(palette.cardBg)
@@ -306,13 +338,15 @@ struct PublishSheetView: View {
     }
 
     private func checkPill(_ text: String, ok: Bool) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
                 .font(.system(size: 11))
                 .foregroundStyle(ok ? palette.sage : palette.inkMuted)
             Text(text)
-                .font(.system(size: 11))
+                .font(.system(size: 11.5))
                 .foregroundStyle(palette.inkSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -338,20 +372,6 @@ struct PublishSheetView: View {
             .background(palette.cardBg)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 1))
-        }
-    }
-}
-
-/// Clean wrapping layout for category pills
-struct FlowWrap<Data: RandomAccessCollection, Content: View>: View where Data.Element: Identifiable {
-    let items: Data
-    @ViewBuilder let content: (Data.Element) -> Content
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 6)], alignment: .leading, spacing: 6) {
-            ForEach(items) { item in
-                content(item)
-            }
         }
     }
 }

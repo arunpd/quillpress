@@ -415,19 +415,72 @@ public struct ExtractedWebArticle: Sendable {
 }
 
 struct PersistedStudioState: Codable {
-    var sites: [WPSiteConfig]
-    var activeSiteId: UUID?
-    var categoriesBySite: [String: [WPCategory]]
-    var rssFeeds: [RSSFeedSource]
-    var drafts: [ArticleDraft]
-    var rejectedURLs: [String]
-    var selectedProvider: AIProvider
-    var selectedModel: String
-    var authModesByProvider: [String: AIAuthMode]
-    var oauthSettingsByProvider: [String: OAuthProviderSettings]
-    var cachedModelsByProvider: [String: [String]]
-    var ollamaBaseURL: String
-    var useWebGrounding: Bool
-    var houseStylePrompt: String
-    var studioTheme: StudioTheme
+    var sites: [WPSiteConfig] = []
+    var activeSiteId: UUID? = nil
+    var categoriesBySite: [String: [WPCategory]] = [:]
+    var rssFeeds: [RSSFeedSource] = RSSFeedSource.universalStarterFeeds
+    var drafts: [ArticleDraft] = []
+    var rejectedURLs: [String] = []
+    var selectedProvider: AIProvider = .gemini
+    var selectedModel: String = AIProvider.gemini.defaultModel
+    var authModesByProvider: [String: AIAuthMode] = [:]
+    var oauthSettingsByProvider: [String: OAuthProviderSettings] = [:]
+    var cachedModelsByProvider: [String: [String]] = [:]
+    var ollamaBaseURL: String = "http://localhost:11434"
+    var useWebGrounding: Bool = false
+    var houseStylePrompt: String = AIService.defaultHouseStyle
+    var studioTheme: StudioTheme = .paper
+
+    init(
+        sites: [WPSiteConfig],
+        activeSiteId: UUID?,
+        categoriesBySite: [String: [WPCategory]],
+        rssFeeds: [RSSFeedSource],
+        drafts: [ArticleDraft],
+        rejectedURLs: [String],
+        selectedProvider: AIProvider,
+        selectedModel: String,
+        authModesByProvider: [String: AIAuthMode],
+        oauthSettingsByProvider: [String: OAuthProviderSettings],
+        cachedModelsByProvider: [String: [String]],
+        ollamaBaseURL: String,
+        useWebGrounding: Bool,
+        houseStylePrompt: String,
+        studioTheme: StudioTheme
+    ) {
+        self.sites = sites
+        self.activeSiteId = activeSiteId
+        self.categoriesBySite = categoriesBySite
+        self.rssFeeds = rssFeeds
+        self.drafts = drafts
+        self.rejectedURLs = rejectedURLs
+        self.selectedProvider = selectedProvider
+        self.selectedModel = selectedModel
+        self.authModesByProvider = authModesByProvider
+        self.oauthSettingsByProvider = oauthSettingsByProvider
+        self.cachedModelsByProvider = cachedModelsByProvider
+        self.ollamaBaseURL = ollamaBaseURL
+        self.useWebGrounding = useWebGrounding
+        self.houseStylePrompt = houseStylePrompt
+        self.studioTheme = studioTheme
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sites = (try? c.decodeIfPresent([WPSiteConfig].self, forKey: .sites)) ?? []
+        activeSiteId = try? c.decodeIfPresent(UUID.self, forKey: .activeSiteId)
+        categoriesBySite = (try? c.decodeIfPresent([String: [WPCategory]].self, forKey: .categoriesBySite)) ?? [:]
+        rssFeeds = (try? c.decodeIfPresent([RSSFeedSource].self, forKey: .rssFeeds)) ?? RSSFeedSource.universalStarterFeeds
+        drafts = (try? c.decodeIfPresent([ArticleDraft].self, forKey: .drafts)) ?? []
+        rejectedURLs = (try? c.decodeIfPresent([String].self, forKey: .rejectedURLs)) ?? []
+        selectedProvider = (try? c.decodeIfPresent(AIProvider.self, forKey: .selectedProvider)) ?? .gemini
+        selectedModel = (try? c.decodeIfPresent(String.self, forKey: .selectedModel)) ?? selectedProvider.defaultModel
+        authModesByProvider = (try? c.decodeIfPresent([String: AIAuthMode].self, forKey: .authModesByProvider)) ?? [:]
+        oauthSettingsByProvider = (try? c.decodeIfPresent([String: OAuthProviderSettings].self, forKey: .oauthSettingsByProvider)) ?? [:]
+        cachedModelsByProvider = (try? c.decodeIfPresent([String: [String]].self, forKey: .cachedModelsByProvider)) ?? [:]
+        ollamaBaseURL = (try? c.decodeIfPresent(String.self, forKey: .ollamaBaseURL)) ?? "http://localhost:11434"
+        useWebGrounding = (try? c.decodeIfPresent(Bool.self, forKey: .useWebGrounding)) ?? false
+        houseStylePrompt = (try? c.decodeIfPresent(String.self, forKey: .houseStylePrompt)) ?? AIService.defaultHouseStyle
+        studioTheme = (try? c.decodeIfPresent(StudioTheme.self, forKey: .studioTheme)) ?? .paper
+    }
 }

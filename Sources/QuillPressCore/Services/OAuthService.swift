@@ -13,20 +13,30 @@ struct OAuthTokenResult: Sendable {
 public final class NativeURLCallbackBroker {
     public static let shared = NativeURLCallbackBroker()
     private let lock = NSLock()
+    private var wpWaiterId: UUID?
     private var wpContinuation: CheckedContinuation<(username: String, appPassword: String), Error>?
 
-    func registerWordPressWaiter(_ cont: CheckedContinuation<(username: String, appPassword: String), Error>) {
+    @discardableResult
+    func registerWordPressWaiter(_ cont: CheckedContinuation<(username: String, appPassword: String), Error>) -> UUID {
+        let token = UUID()
         lock.lock()
         let previous = wpContinuation
+        wpWaiterId = token
         wpContinuation = cont
         lock.unlock()
         previous?.resume(throwing: NSError(domain: "QuillPress.WP", code: -999, userInfo: [NSLocalizedDescriptionKey: "Replaced by a newer browser sign-in attempt."]))
+        return token
     }
 
-    func cancelWordPressWaiter(message: String) {
+    func cancelWordPressWaiter(token: UUID, message: String) {
         lock.lock()
+        guard wpWaiterId == token else {
+            lock.unlock()
+            return
+        }
         let cont = wpContinuation
         wpContinuation = nil
+        wpWaiterId = nil
         lock.unlock()
         cont?.resume(throwing: NSError(domain: "QuillPress.WP", code: 408, userInfo: [NSLocalizedDescriptionKey: message]))
     }
@@ -41,6 +51,7 @@ public final class NativeURLCallbackBroker {
         lock.lock()
         let cont = wpContinuation
         wpContinuation = nil
+        wpWaiterId = nil
         lock.unlock()
 
         if !userLogin.isEmpty && !password.isEmpty {
@@ -57,6 +68,17 @@ public final class NativeURLCallbackBroker {
 
 /// Loopback OAuth 2.0 + PKCE for AI providers + native quillpress://wp-callback for WordPress 5.6+
 enum OAuthService {
+    /// Strict RFC 3986 / application/x-www-form-urlencoded component encoding (encodes +, &, =, /, spaces)
+    private static let formAllowedChars: CharacterSet = {
+        var cs = CharacterSet.alphanumerics
+        cs.insert(charactersIn: "-._~")
+        return cs
+    }()
+
+    static func formURLEncode(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: formAllowedChars) ?? value
+    }
+
     /// Universal WordPress 5.6+ browser sign-in (works on EVERY HTTPS WordPress blog without any plugin)
     static func authorizeWordPressInBrowser(baseURL: String) async throws -> (username: String, appPassword: String) {
         let hostName = Host.current().localizedName ?? "Mac"
@@ -78,12 +100,15 @@ enum OAuthService {
         }
 
         return try await withCheckedThrowingContinuation { continuation in
-            NativeURLCallbackBroker.shared.registerWordPressWaiter(continuation)
+            let token = NativeURLCallbackBroker.shared.registerWordPressWaiter(continuation)
             DispatchQueue.main.async {
                 NSWorkspace.shared.open(authURL)
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + 240) {
-                NativeURLCallbackBroker.shared.cancelWordPressWaiter(message: "WordPress browser sign-in timed out after 4 minutes. Please try again.")
+                NativeURLCallbackBroker.shared.cancelWordPressWaiter(
+                    token: token,
+                    message: "WordPress browser sign-in timed out after 4 minutes. Please try again."
+                )
             }
         }
     }
@@ -99,6 +124,7 @@ enum OAuthService {
 
         let server = LoopbackCallbackServer()
         let port = try await server.start()
+        defer { server.stop() }
         let redirectURI = "http://127.0.0.1:\(port)/callback"
 
         var comps = URLComponents(string: settings.authorizeURL)
@@ -110,7 +136,6 @@ enum OAuthService {
             ]
         } else {
             guard !settings.clientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                server.stop()
                 throw NSError(
                     domain: "QuillPress.OAuth",
                     code: 400,
@@ -136,13 +161,11 @@ enum OAuthService {
         }
 
         guard let authURL = comps?.url else {
-            server.stop()
             throw NSError(domain: "QuillPress.OAuth", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid OAuth Authorize URL."])
         }
 
         _ = await MainActor.run { NSWorkspace.shared.open(authURL) }
         let queryParams = try await server.waitForCallback(timeoutSeconds: 180)
-        server.stop()
 
         if let err = queryParams["error"] {
             throw NSError(domain: "QuillPress.OAuth", code: 401, userInfo: [NSLocalizedDescriptionKey: "OAuth denied: \(queryParams["error_description"] ?? err)"])
@@ -150,8 +173,10 @@ enum OAuthService {
         guard let code = queryParams["code"], !code.isEmpty else {
             throw NSError(domain: "QuillPress.OAuth", code: 400, userInfo: [NSLocalizedDescriptionKey: "No authorization code received."])
         }
-        if provider != .openrouter, let returnedState = queryParams["state"], returnedState != stateToken {
-            throw NSError(domain: "QuillPress.OAuth", code: 403, userInfo: [NSLocalizedDescriptionKey: "OAuth state mismatch."])
+        if provider != .openrouter {
+            guard let returnedState = queryParams["state"], returnedState == stateToken else {
+                throw NSError(domain: "QuillPress.OAuth", code: 403, userInfo: [NSLocalizedDescriptionKey: "OAuth state mismatch or missing state parameter."])
+            }
         }
 
         if provider == .openrouter {
@@ -159,6 +184,47 @@ enum OAuthService {
         } else {
             return try await exchangeStandardOAuthCode(code: code, verifier: verifier, redirectURI: redirectURI, settings: settings)
         }
+    }
+
+    /// Exchanges a stored OAuth 2.0 refresh_token for a fresh access_token (keeps Google Gemini / OpenAI / Claude sessions alive past 1 hour)
+    static func refreshAccessToken(provider: AIProvider, refreshToken: String, settings: OAuthProviderSettings) async throws -> OAuthTokenResult {
+        let trimmedRefresh = refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard provider != .ollama, provider != .openrouter, !trimmedRefresh.isEmpty else {
+            throw NSError(domain: "QuillPress.OAuth", code: 401, userInfo: [NSLocalizedDescriptionKey: "No refresh token available for \(provider.rawValue)."])
+        }
+        guard let url = URL(string: settings.tokenURL) else {
+            throw NSError(domain: "QuillPress.OAuth", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid OAuth Token URL."])
+        }
+        var req = URLRequest(url: url, timeoutInterval: 30)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        var params: [(String, String)] = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", trimmedRefresh),
+            ("client_id", settings.clientId.trimmingCharacters(in: .whitespacesAndNewlines))
+        ]
+        let secret = settings.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !secret.isEmpty {
+            params.append(("client_secret", secret))
+        }
+        let encoded = params.map { "\(formURLEncode($0.0))=\(formURLEncode($0.1))" }.joined(separator: "&")
+        req.httpBody = Data(encoded.utf8)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw NSError(domain: "QuillPress.OAuth", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Token refresh failed (\(http.statusCode)): \(String(msg.prefix(200)))"])
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let access = json["access_token"] as? String, !access.isEmpty else {
+            throw NSError(domain: "QuillPress.OAuth", code: 500, userInfo: [NSLocalizedDescriptionKey: "Missing access_token in OAuth refresh response."])
+        }
+        return OAuthTokenResult(
+            accessToken: access,
+            refreshToken: (json["refresh_token"] as? String) ?? trimmedRefresh,
+            expiresIn: json["expires_in"] as? Int
+        )
     }
 
     private static func exchangeOpenRouterCode(code: String, verifier: String, tokenURL: String) async throws -> OAuthTokenResult {
@@ -192,19 +258,18 @@ enum OAuthService {
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        var params = [
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": redirectURI,
-            "client_id": settings.clientId.trimmingCharacters(in: .whitespacesAndNewlines),
-            "code_verifier": verifier
+        var params: [(String, String)] = [
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirectURI),
+            ("client_id", settings.clientId.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("code_verifier", verifier)
         ]
-        if !settings.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            params["client_secret"] = settings.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = settings.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !secret.isEmpty {
+            params.append(("client_secret", secret))
         }
-        let encoded = params.map { k, v in
-            "\(k)=\(v.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? v)"
-        }.joined(separator: "&")
+        let encoded = params.map { "\(formURLEncode($0.0))=\(formURLEncode($0.1))" }.joined(separator: "&")
         req.httpBody = Data(encoded.utf8)
 
         let (data, resp) = try await URLSession.shared.data(for: req)
@@ -309,8 +374,16 @@ final class LoopbackCallbackServer: @unchecked Sendable {
             let parts = firstLine.split(separator: " ")
             let path = parts.count >= 2 ? String(parts[1]) : "/"
 
+            // Ignore browser auxiliary requests like /favicon.ico so they never prematurely resolve OAuth
+            guard let comps = URLComponents(string: "http://127.0.0.1\(path)"),
+                  comps.path == "/callback" else {
+                let notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                conn.send(content: Data(notFound.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                return
+            }
+
             var parsed: [String: String] = [:]
-            if let comps = URLComponents(string: "http://127.0.0.1\(path)"), let items = comps.queryItems {
+            if let items = comps.queryItems {
                 for item in items { parsed[item.name] = item.value ?? "" }
             }
 

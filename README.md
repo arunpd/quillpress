@@ -1,7 +1,7 @@
 # QuillPress
 
 **A calm, open-core macOS writing & AI publishing studio for WordPress.**  
-Inspired by Craft, Ghost, Ulysses, and the classic desktop spirit of Windows Live Writer — built natively in SwiftUI + AppKit + WebKit with zero Electron bloat.
+Inspired by Craft, Ghost, Ulysses, and the classic desktop spirit of Windows Live Writer, built natively in SwiftUI + AppKit + WebKit with zero Electron bloat.
 
 ![Platform: macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?style=flat-square)
 ![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-orange?style=flat-square)
@@ -9,20 +9,28 @@ Inspired by Craft, Ghost, Ulysses, and the classic desktop spirit of Windows Liv
 
 ---
 
+## Download
+
+- **Community Edition (Free, MIT Open Source):** Download the latest macOS DMG from [GitHub Releases](https://github.com/arunpd/quillpress/releases/latest) (`< 3 MB`).
+- **QuillPress Pro:** Adds the 3-Tier URL-to-Story Extractor, Inline WYSIWYG Passage Copilot, Live RSS News Wire Hub, and Google SERP / Social Share Previews — learn more at [wpoid.com/quillpress-pro](https://wpoid.com/quillpress-pro/).
+
+---
+
 ## Core (100% MIT Open Source)
 
 - **Editorial Paper & Craft Design** — Switch instantly between **Paper** (warm ivory newsprint), **Studio** (crisp daylight), and **Midnight** (deep charcoal ink), with 1-click **Focus Mode (`⌘\`)**.
-- **True Visual WYSIWYG Canvas** — Write with rendered serif headings, pull quotes, callout cards, tables, **floating selection toolbar**, **`/` slash commands**, and **drag-and-drop inline images** (automatically compressed and uploaded to WordPress Media Library on publish).
-- **Clean WordPress Gutenberg Blocks** — Publishes valid Gutenberg block markup so posts look crisp on *any* WordPress theme.
+- **True Visual WYSIWYG Canvas** — Write with rendered serif headings, pull quotes, callout cards, tables, **floating selection toolbar with inline link editor**, **`/` slash commands**, and **drag-and-drop inline images** (automatically compressed and uploaded to WordPress Media Library on publish).
+- **Clean WordPress Gutenberg Blocks** — Publishes valid, idempotent Gutenberg block markup so posts look crisp on *any* WordPress theme.
 - **Smart WordPress Auto-Discovery** — Just type `yourblog.com` (even subdirectory installs like `/stories` are resolved automatically!), fetch real site favicons, and sign in securely via **Browser Sign-In (`quillpress://wp-callback`)** or WordPress credentials stored in macOS Keychain.
 - **Bring Your Own AI (API Key or OAuth 2.0 PKCE)** — Supports **Google Gemini**, **Anthropic Claude**, **OpenAI**, **OpenRouter (1-click PKCE OAuth)**, and local **Ollama**, with deterministic human-voice em-dash sanitization.
 - **`⌘K` Command Palette & Pre-Flight Publish Sheet (`⌘⇧P`)** — Publish Now, Save WP Draft, Submit for Review, or Schedule with live readiness scoring.
 
-## Pro Studio Extensions (`Sources/QuillPressPro/`)
+## Pro Studio Extensions
 
-See [OPEN_CORE_ARCHITECTURE.md](OPEN_CORE_ARCHITECTURE.md) for the strict `Core/` vs `Pro/` boundary. Pro plugs in cleanly via `StudioExtensionRegistry` to add:
+See [OPEN_CORE_ARCHITECTURE.md](OPEN_CORE_ARCHITECTURE.md) for the strict `Core/` vs `Pro/` open-core boundary. Commercial builds of [QuillPress Pro](https://wpoid.com/quillpress-pro/) plug in via `StudioExtensionRegistry` to add:
+
 - **3-Tier URL-to-Story Article Extractor** (JSON-LD + DOM + Reader fallback)
-- **Inline WYSIWYG AI Passage Copilot** (floating `✦ AI Rewrite ▾` + inline Accept/Discard diff bar)
+- **Inline WYSIWYG AI Passage Copilot** (floating `✦ AI Rewrite ▾` + viewport-pinned Accept/Discard diff bar)
 - **News Wire & RSS Discovery Hub** (magazine card grid with 1-click drafting)
 - **Live Google SERP & Social Share Card Previews** (X, LinkedIn, WhatsApp)
 - **Urgent 1-Click Publish** & **Custom Theme Meta Sync**
@@ -34,12 +42,11 @@ See [OPEN_CORE_ARCHITECTURE.md](OPEN_CORE_ARCHITECTURE.md) for the strict `Core/
 Requires macOS 14+ and Swift 5.9+:
 
 ```bash
-# Build MIT Open-Source Community Edition (QuillPress.app + QuillPress-1.0.0.dmg)
+# Build MIT Open-Source Community Edition (dist/QuillPress.app + dist/QuillPress-1.0.0.dmg)
 ./scripts/build_app_bundle.sh core
-
-# Build Full Pro Edition (QuillPress Pro.app + QuillPress-Pro-1.0.0.dmg)
-./scripts/build_app_bundle.sh pro
 ```
+
+*(Note: `Sources/QuillPressPro/` is maintained in a private commercial repository. Public clones automatically build the pure MIT Community Edition.)*
 
 ---
 
@@ -51,4 +58,4 @@ Requires macOS 14+ and Swift 5.9+:
 ## License
 
 - `Sources/QuillPressCore/` and `Sources/QuillPressApp/`: [MIT License](LICENSE).
-- `Sources/QuillPressPro/` and `Sources/QuillPressProApp/`: Proprietary ([LICENSE-PRO.md](Sources/QuillPressPro/LICENSE-PRO.md)).
+- QuillPress Pro commercial extensions: Licensed separately via [wpoid.com/quillpress-pro](https://wpoid.com/quillpress-pro/).

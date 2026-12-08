@@ -2,10 +2,18 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct InlineAIRewritePanelState: Equatable {
+    let requestId: String
+    let draftId: UUID
+    var isLoading: Bool
+    var suggestedText: String?
+    var errorMessage: String?
+}
+
 /// Calm Editorial Paper & Craft Writing Studio
 struct EditorStudioView: View {
     @Bindable var state: AppState
-    let draftIndex: Int
+    let draftId: UUID
 
     @State private var editorHeight: CGFloat = 520
     @State private var showURLInlineBar = false
@@ -14,122 +22,256 @@ struct EditorStudioView: View {
     @State private var pastedNotesInput = ""
     @State private var showPasteNotes = false
     @State private var coverHover = false
+    @State private var showAIPolishPopover = false
+    @State private var hoveredTopControl: String? = nil
+    @State private var hoveredStarterChip: String? = nil
+    @State private var aiRewritePanel: InlineAIRewritePanelState? = nil
+    @State private var pendingAIAction: InlineAIRewriteAction? = nil
 
     private var palette: EditorialPalette { state.palette }
-    private var draft: ArticleDraft { state.drafts[draftIndex] }
-    private var binding: Binding<ArticleDraft> { $state.drafts[draftIndex] }
+    private var draft: ArticleDraft { state.draft(for: draftId) ?? ArticleDraft.empty(siteId: state.activeSite?.id) }
+    private var binding: Binding<ArticleDraft> { state.draftBinding(for: draftId) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            studioTopBar
-            Rectangle().fill(palette.hairline).frame(height: 1)
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                studioTopBar
+                Rectangle().fill(palette.hairline).frame(height: 1)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    // Calm starter bar ONLY on empty stories (or when explicitly opened to redraft from URL)
-                    if draft.isBlankStarter || showURLInlineBar {
-                        starterBar
-                    } else if !draft.sourceURL.isEmpty {
-                        sourceAttributionRibbon
-                    }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        // Calm starter bar ONLY on empty stories (or when explicitly opened to redraft from URL)
+                        if draft.isBlankStarter || showURLInlineBar {
+                            starterBar
+                        } else if !draft.sourceURL.isEmpty {
+                            sourceAttributionRibbon
+                        }
 
-                    // Cover Image Banner
-                    coverImageView
+                        // Cover Image Banner
+                        coverImageView
 
-                    // Beat Category & Reading Metadata
-                    HStack(spacing: 10) {
-                        categoryMenu
-                        Text("·").foregroundStyle(palette.inkMuted)
-                        Text("\(draft.wordCount) words · \(draft.readingMinutes) min read")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.inkMuted)
-                        if let model = draft.aiProviderUsed {
+                        // Beat Category & Reading Metadata
+                        HStack(spacing: 10) {
+                            categoryMenu
                             Text("·").foregroundStyle(palette.inkMuted)
-                            Label(model, systemImage: "sparkles")
-                                .font(.system(size: 11.5))
+                            Text("\(draft.wordCount) words · \(draft.readingMinutes) min read")
+                                .font(.system(size: 12))
                                 .foregroundStyle(palette.inkMuted)
-                        }
-                        Spacer()
-                        if draft.longDashCount > 0 {
-                            Button {
-                                state.stripAllLongDashesInSelected()
-                            } label: {
-                                Label("Remove \(draft.longDashCount) long dash\(draft.longDashCount == 1 ? "" : "es")", systemImage: "wand.and.stars")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(palette.amber)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(palette.amber.opacity(0.12))
-                                    .clipShape(Capsule())
+                            if let model = draft.aiProviderUsed {
+                                Text("·").foregroundStyle(palette.inkMuted)
+                                Label(model, systemImage: "sparkles")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(palette.inkMuted)
                             }
-                            .buttonStyle(.plain)
+                            Spacer()
+                            if draft.longDashCount > 0 {
+                                Button {
+                                    state.stripAllLongDashes(in: draftId)
+                                } label: {
+                                    Label("Remove \(draft.longDashCount) long dash\(draft.longDashCount == 1 ? "" : "es")", systemImage: "wand.and.stars")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(palette.amber)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(palette.amber.opacity(0.12))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
+
+                        // Magazine Serif Headline
+                        TextField("Article Title", text: binding.title, axis: .vertical)
+                            .font(.system(size: 36, weight: .bold, design: .serif))
+                            .foregroundStyle(palette.inkPrimary)
+                            .textFieldStyle(.plain)
+                            .lineSpacing(4)
+                            .onChange(of: draft.title) { oldVal, newVal in
+                                state.mutateDraft(id: draftId) { d in
+                                    let oldSlug = EditorialHTMLConverter.slugify(oldVal)
+                                    if d.remoteWPId == nil && (d.slug.isEmpty || d.slug == oldSlug) {
+                                        d.slug = EditorialHTMLConverter.slugify(newVal)
+                                    }
+                                    d.updatedAt = Date()
+                                }
+                            }
+
+                        // Subtitle / Editorial Dek
+                        TextField("Add a crisp subtitle or lead summary…", text: binding.excerpt, axis: .vertical)
+                            .font(.system(size: 17.5, weight: .regular))
+                            .foregroundStyle(palette.inkSecondary)
+                            .textFieldStyle(.plain)
+                            .lineSpacing(4)
+                            .onChange(of: draft.excerpt) { _, _ in
+                                state.mutateDraft(id: draftId) { d in
+                                    d.updatedAt = Date()
+                                }
+                            }
+
+                        Rectangle()
+                            .fill(palette.hairline.opacity(0.75))
+                            .frame(height: 1)
+                            .padding(.vertical, 2)
+
+                        // True Visual WYSIWYG Editorial Canvas
+                        RichEditorWebView(
+                            draftId: draftId,
+                            revision: state.triggerEditorRevision,
+                            html: binding.htmlBody,
+                            theme: state.studioTheme,
+                            enableInlineAICopilot: StudioExtensionRegistry.shared.has(.inlineAICopilot),
+                            measuredHeight: $editorHeight,
+                            pendingAIAction: pendingAIAction,
+                            onContentChanged: { targetDraftId, newHTML in
+                                state.mutateDraft(id: targetDraftId) { d in
+                                    d.htmlBody = newHTML
+                                    d.updatedAt = Date()
+                                }
+                            },
+                            onAIRewriteRequested: { reqId, reqDraftId, selectedText, instruction in
+                                startInlineAIRewrite(reqId: reqId, targetDraftId: reqDraftId, selectedText: selectedText, instruction: instruction)
+                            }
+                        )
+                        .frame(height: editorHeight)
                     }
-
-                    // Magazine Serif Headline
-                    TextField("Article Title", text: binding.title, axis: .vertical)
-                        .font(.system(size: 36, weight: .bold, design: .serif))
-                        .foregroundStyle(palette.inkPrimary)
-                        .textFieldStyle(.plain)
-                        .lineSpacing(4)
-                        .onChange(of: draft.title) { _, newVal in
-                            if state.drafts[draftIndex].remoteWPId == nil && state.drafts[draftIndex].slug.isEmpty {
-                                state.drafts[draftIndex].slug = EditorialHTMLConverter.slugify(newVal)
-                            }
-                            state.drafts[draftIndex].updatedAt = Date()
-                            state.saveState()
-                        }
-
-                    // Subtitle / Editorial Dek
-                    TextField("Add a crisp subtitle or lead summary…", text: binding.excerpt, axis: .vertical)
-                        .font(.system(size: 17.5, weight: .regular))
-                        .foregroundStyle(palette.inkSecondary)
-                        .textFieldStyle(.plain)
-                        .lineSpacing(4)
-                        .onChange(of: draft.excerpt) { _, _ in
-                            state.drafts[draftIndex].updatedAt = Date()
-                            state.saveState()
-                        }
-
-                    Rectangle()
-                        .fill(palette.hairline.opacity(0.75))
-                        .frame(height: 1)
-                        .padding(.vertical, 2)
-
-                    // True Visual WYSIWYG Editorial Canvas
-                    RichEditorWebView(
-                        draftId: draft.id,
-                        revision: state.triggerEditorRevision,
-                        html: binding.htmlBody,
-                        theme: state.studioTheme,
-                        enableInlineAICopilot: StudioExtensionRegistry.shared.has(.inlineAICopilot),
-                        measuredHeight: $editorHeight,
-                        onContentChanged: { _ in
-                            state.drafts[draftIndex].updatedAt = Date()
-                            state.saveState()
-                        },
-                        onRequestAIRewrite: { selectedText, instruction in
-                            try await state.rewriteSelectedPassage(selectedText, instruction: instruction)
-                        }
-                    )
-                    .frame(height: editorHeight)
+                    .frame(maxWidth: 710, alignment: .leading)
+                    .padding(.horizontal, 48)
+                    .padding(.top, 34)
+                    .padding(.bottom, 96)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 710, alignment: .leading)
-                .padding(.horizontal, 48)
-                .padding(.top, 34)
-                .padding(.bottom, 64)
-                .frame(maxWidth: .infinity)
+                .background(palette.canvasBg)
             }
-            .background(palette.canvasBg)
+
+            // Viewport-pinned Native Inline AI Rewrite Diff Overlay (always visible even on 3000px+ articles)
+            if let panel = aiRewritePanel, panel.draftId == draftId {
+                inlineAIDiffOverlay(panel)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 18)
+            }
         }
         .background(palette.canvasBg)
-        .onChange(of: draft.id) { _, _ in
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: aiRewritePanel)
+        .onChange(of: draftId) { _, _ in
             showURLInlineBar = false
             urlInput = draft.sourceURL
             angleInput = ""
             pastedNotesInput = ""
             showPasteNotes = false
+            aiRewritePanel = nil
         }
+    }
+
+    // MARK: - Inline AI Rewrite Flow & Floating Diff Overlay
+
+    private func startInlineAIRewrite(reqId: String, targetDraftId: UUID, selectedText: String, instruction: String) {
+        aiRewritePanel = InlineAIRewritePanelState(
+            requestId: reqId,
+            draftId: targetDraftId,
+            isLoading: true,
+            suggestedText: nil,
+            errorMessage: nil
+        )
+        Task {
+            do {
+                let rewritten = try await state.rewriteSelectedPassage(selectedText, instruction: instruction, draftId: targetDraftId)
+                guard aiRewritePanel?.requestId == reqId && aiRewritePanel?.draftId == draftId else { return }
+                aiRewritePanel = InlineAIRewritePanelState(
+                    requestId: reqId,
+                    draftId: targetDraftId,
+                    isLoading: false,
+                    suggestedText: rewritten,
+                    errorMessage: nil
+                )
+            } catch {
+                guard aiRewritePanel?.requestId == reqId && aiRewritePanel?.draftId == draftId else { return }
+                aiRewritePanel = InlineAIRewritePanelState(
+                    requestId: reqId,
+                    draftId: targetDraftId,
+                    isLoading: false,
+                    suggestedText: nil,
+                    errorMessage: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private func inlineAIDiffOverlay(_ panel: InlineAIRewritePanelState) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if panel.isLoading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: panel.errorMessage != nil ? "exclamationmark.triangle.fill" : "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(panel.errorMessage != nil ? palette.amber : Color(hex: 0xFFAD96))
+                }
+                Text(panel.isLoading ? "AI POLISHING SELECTION…" : (panel.errorMessage != nil ? "AI REWRITE ERROR" : "AI SUGGESTED REWRITE"))
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(0.7)
+                    .foregroundStyle(panel.errorMessage != nil ? palette.amber : Color(hex: 0xFFAD96))
+                Spacer()
+                Button {
+                    pendingAIAction = InlineAIRewriteAction(token: UUID(), requestId: panel.requestId, text: "", accept: false)
+                    aiRewritePanel = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xABA79F))
+                }
+                .buttonStyle(.plain)
+            }
+
+            ScrollView {
+                Text(panel.isLoading
+                     ? "Rewriting your selected passage in natural human voice…"
+                     : (panel.errorMessage ?? EditorialHTMLConverter.stripHTML(panel.suggestedText ?? "")))
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Color(hex: 0xFAF8F4))
+                    .lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 130)
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Discard") {
+                    pendingAIAction = InlineAIRewriteAction(token: UUID(), requestId: panel.requestId, text: "", accept: false)
+                    aiRewritePanel = nil
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color(hex: 0xF4F1EA))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                if let suggestion = panel.suggestedText, !panel.isLoading {
+                    Button("Replace Selection") {
+                        pendingAIAction = InlineAIRewriteAction(token: UUID(), requestId: panel.requestId, text: suggestion, accept: true)
+                        aiRewritePanel = nil
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 6)
+                    .background(Color(hex: 0xC43B2B))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: 680)
+        .background(Color(hex: 0x1E1D1F))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(Color.white.opacity(0.16), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
     }
 
     // MARK: - Studio Top Bar
@@ -145,10 +287,11 @@ struct EditorStudioView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.inkSecondary)
                     .frame(width: 28, height: 28)
-                    .background(palette.elevatedBg.opacity(0.7))
+                    .background(hoveredTopControl == "focus" ? palette.elevatedBg : palette.elevatedBg.opacity(0.65))
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
+            .onHover { hoveredTopControl = $0 ? "focus" : nil }
             .help(state.isFocusMode ? "Exit Focus Mode (⌘\\)" : "Focus Mode (⌘\\)")
 
             // Status Dot & Site Pill
@@ -210,46 +353,57 @@ struct EditorStudioView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(palette.elevatedBg.opacity(0.7))
+                .background(hoveredTopControl == "cmdk" ? palette.elevatedBg : palette.elevatedBg.opacity(0.65))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
+            .onHover { hoveredTopControl = $0 ? "cmdk" : nil }
             .help("Open AI & Action Command Palette (⌘K)")
 
-            // AI Polish Menu
-            Menu {
-                if StudioExtensionRegistry.shared.has(.urlArticleExtractor) {
-                    Button("Draft / Redraft from Source URL…") {
-                        urlInput = draft.sourceURL
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                            showURLInlineBar = true
-                        }
-                    }
-                    Divider()
-                }
-                Button("Humanize & Remove AI Clichés") {
-                    Task { await state.runWholeDraftAIAssist(instruction: "Rewrite to sound 100% natural, crisp, and human-written. Remove any AI filler words, stiff transitions, or em-dashes while preserving every fact.") }
-                }
-                Button("Sharpen Headline & Subtitle") {
-                    Task { await state.runWholeDraftAIAssist(instruction: "Craft a stronger, sharper broadsheet headline (55-80 chars) and crisp 1-2 sentence subtitle while keeping the body intact.") }
-                }
-                Button("Generate SEO Metadata & Key Highlights") {
-                    Task { await state.runWholeDraftAIAssist(instruction: "Generate an optimized 140-155 char meta description, 3 sharp factual key takeaways, and a 1-sentence spotlight stat without changing the article body.") }
-                }
-                Divider()
-                Button("Strip All Em-Dashes Instantly") {
-                    state.stripAllLongDashesInSelected()
-                }
+            // AI Polish Popover Button (clean 28x28 rounded box, never flattened by macOS borderlessButton menu)
+            Button {
+                showAIPolishPopover.toggle()
             } label: {
                 Image(systemName: "wand.and.stars")
-                    .font(.system(size: 13))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
                     .frame(width: 28, height: 28)
-                    .background(palette.elevatedBg.opacity(0.7))
+                    .background(hoveredTopControl == "polish" || showAIPolishPopover ? palette.elevatedBg : palette.elevatedBg.opacity(0.65))
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-            .menuStyle(.borderlessButton)
-            .frame(width: 30)
+            .buttonStyle(.plain)
+            .onHover { hoveredTopControl = $0 ? "polish" : nil }
+            .help("AI Polish & Cleanup Tools")
+            .popover(isPresented: $showAIPolishPopover, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if StudioExtensionRegistry.shared.has(.urlArticleExtractor) {
+                        aiPolishPopoverRow("Draft / Redraft from Source URL…", icon: "link.badge.plus") {
+                            urlInput = draft.sourceURL
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                showURLInlineBar = true
+                            }
+                        }
+                        Rectangle().fill(palette.hairline).frame(height: 1).padding(.vertical, 4)
+                    }
+                    aiPolishPopoverRow("Humanize & Remove AI Clichés", icon: "sparkles") {
+                        Task { await state.runWholeDraftAIAssist(instruction: "Rewrite to sound 100% natural, crisp, and human-written. Remove any AI filler words, stiff transitions, or em-dashes while preserving every fact.") }
+                    }
+                    aiPolishPopoverRow("Sharpen Headline & Subtitle", icon: "textformat.size") {
+                        Task { await state.runWholeDraftAIAssist(instruction: "Craft a stronger, sharper broadsheet headline (55-80 chars) and crisp 1-2 sentence subtitle while keeping the body intact.") }
+                    }
+                    aiPolishPopoverRow("Generate SEO Metadata & Highlights", icon: "magnifyingglass") {
+                        Task { await state.runWholeDraftAIAssist(instruction: "Generate an optimized 140-155 char meta description, 3 sharp factual key takeaways, and a 1-sentence spotlight stat without changing the article body.") }
+                    }
+                    Rectangle().fill(palette.hairline).frame(height: 1).padding(.vertical, 4)
+                    aiPolishPopoverRow("Strip All Em-Dashes Instantly", icon: "scissors") {
+                        state.stripAllLongDashes(in: draftId)
+                    }
+                }
+                .padding(8)
+                .frame(width: 268)
+                .background(palette.cardBg)
+                .preferredColorScheme(state.studioTheme.colorScheme)
+            }
 
             // Primary Publish Pre-Flight CTA
             Button {
@@ -264,10 +418,32 @@ struct EditorStudioView: View {
             .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: true))
             .keyboardShortcut("p", modifiers: [.command, .shift])
         }
-        .padding(.leading, state.isFocusMode ? 80 : 18)
+        .padding(.leading, state.isFocusMode ? 84 : 18)
         .padding(.trailing, 18)
-        .padding(.vertical, 10)
+        .frame(height: 52)
         .background(palette.canvasBg)
+    }
+
+    private func aiPolishPopoverRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            showAIPolishPopover = false
+            action()
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: icon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 18)
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(palette.inkPrimary)
+                Spacer()
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Calm New Story Starter & Inline URL Drafter
@@ -403,16 +579,31 @@ struct EditorStudioView: View {
     }
 
     private func starterChip(_ title: String, icon: String, highlight: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let hovered = hoveredStarterChip == title
+        return Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(highlight ? palette.accent : palette.inkSecondary)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
-                .background(highlight ? palette.accentSoft : palette.elevatedBg.opacity(0.75))
+                .background(
+                    highlight
+                        ? palette.accent.opacity(hovered ? 0.18 : 0.11)
+                        : palette.elevatedBg.opacity(hovered ? 1.0 : 0.72)
+                )
                 .clipShape(Capsule())
         }
         .buttonStyle(.plain)
+        .onHover { hoveredStarterChip = $0 ? title : nil }
+    }
+
+    private var normalizedAttributionURL: URL? {
+        let trimmed = draft.sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
+            return URL(string: trimmed)
+        }
+        return URL(string: "https://\(trimmed)")
     }
 
     private var sourceAttributionRibbon: some View {
@@ -423,10 +614,15 @@ struct EditorStudioView: View {
             Text("Source:")
                 .font(.system(size: 12))
                 .foregroundStyle(palette.inkMuted)
-            if let u = URL(string: draft.sourceURL) {
+            if let u = normalizedAttributionURL {
                 Link(u.host ?? draft.sourceURL, destination: u)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.inkPrimary)
+            } else {
+                Text(draft.sourceURL)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                    .lineLimit(1)
             }
             Spacer()
             Button("Redraft from URL") {
@@ -510,10 +706,11 @@ struct EditorStudioView: View {
                 .clipShape(Capsule())
                 .buttonStyle(.plain)
             Button {
-                state.drafts[draftIndex].featuredImageLocalPath = nil
-                state.drafts[draftIndex].remoteFeaturedImageURL = nil
-                state.drafts[draftIndex].featuredMediaId = nil
-                state.saveState()
+                state.mutateDraft(id: draftId, saveImmediately: true) { d in
+                    d.featuredImageLocalPath = nil
+                    d.remoteFeaturedImageURL = nil
+                    d.featuredMediaId = nil
+                }
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
@@ -533,8 +730,9 @@ struct EditorStudioView: View {
             } else {
                 ForEach(state.categories) { cat in
                     Button {
-                        state.drafts[draftIndex].categoryIds = [cat.id]
-                        state.saveState()
+                        state.mutateDraft(id: draftId, saveImmediately: true) { d in
+                            d.categoryIds = [cat.id]
+                        }
                     } label: {
                         HStack {
                             Text(cat.name)
@@ -572,9 +770,10 @@ struct EditorStudioView: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Set Cover Image"
         if panel.runModal() == .OK, let url = panel.url {
-            state.drafts[draftIndex].featuredImageLocalPath = url.path
-            state.drafts[draftIndex].featuredMediaId = nil
-            state.saveState()
+            state.mutateDraft(id: draftId, saveImmediately: true) { d in
+                d.featuredImageLocalPath = url.path
+                d.featuredMediaId = nil
+            }
         }
     }
 }

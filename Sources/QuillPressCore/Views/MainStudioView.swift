@@ -4,6 +4,9 @@ import SwiftUI
 public struct MainStudioView: View {
     @Bindable var state: AppState
     @State private var hoveredDraftId: UUID? = nil
+    @State private var hoveredSection: SidebarSection? = nil
+    @State private var showBlogSwitcher = false
+    @State private var blogSwitcherHover = false
 
     public init(state: AppState) {
         self.state = state
@@ -14,8 +17,9 @@ public struct MainStudioView: View {
 
     public var body: some View {
         ZStack {
-            if state.sites.isEmpty && state.drafts.isEmpty {
+            if state.sites.isEmpty && state.drafts.isEmpty && state.selectedSection != .wire {
                 welcomeStudioView
+                    .ignoresSafeArea(.container, edges: .top)
             } else {
                 HStack(spacing: 0) {
                     if !state.isFocusMode {
@@ -35,13 +39,14 @@ public struct MainStudioView: View {
                             Rectangle().fill(palette.hairline).frame(width: 1)
                         }
 
-                        if let idx = state.selectedDraftIndex {
-                            EditorStudioView(state: state, draftIndex: idx)
+                        if let draftId = state.selectedDraftId, state.draftIndex(for: draftId) != nil {
+                            EditorStudioView(state: state, draftId: draftId)
                         } else {
                             emptyCanvasState
                         }
                     }
                 }
+                .ignoresSafeArea(.container, edges: .top)
             }
 
             // Floating Status / Progress / Error Toasts
@@ -58,9 +63,12 @@ public struct MainStudioView: View {
         .sheet(isPresented: $state.showAddBlogSheet) {
             AddBlogSheetView(state: state)
         }
-        .sheet(isPresented: $state.showPublishSheet) {
-            if let idx = state.selectedDraftIndex {
-                PublishSheetView(state: state, draftIndex: idx)
+        .sheet(isPresented: Binding(
+            get: { state.showPublishSheet && state.selectedDraftId != nil && state.selectedDraft != nil },
+            set: { state.showPublishSheet = $0 }
+        )) {
+            if let draftId = state.selectedDraftId {
+                PublishSheetView(state: state, draftId: draftId)
             }
         }
         .sheet(isPresented: $state.showBriefGeneratorSheet) {
@@ -75,7 +83,7 @@ public struct MainStudioView: View {
             // Multi-Blog Switcher Header (clears macOS traffic lights cleanly)
             blogSwitcherHeader
                 .padding(.horizontal, 14)
-                .padding(.top, 36)
+                .padding(.top, 40)
                 .padding(.bottom, 12)
 
             // Primary "New Story" Button
@@ -90,12 +98,12 @@ public struct MainStudioView: View {
                     Spacer()
                     Text("⌘N")
                         .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                        .opacity(0.75)
+                        .opacity(0.85)
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
-                .background(palette.accent)
+                .background(palette.accentFill)
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             .buttonStyle(.plain)
@@ -123,7 +131,7 @@ public struct MainStudioView: View {
                     Text(ext.edition.badgeLabel.uppercased())
                         .font(.system(size: 9.5, weight: .bold))
                         .tracking(0.6)
-                        .foregroundStyle(ext.isPro ? palette.accent : palette.inkMuted)
+                        .foregroundStyle(ext.isPro ? palette.accent : palette.inkSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
                         .background(ext.isPro ? palette.accentSoft : palette.elevatedBg)
@@ -177,39 +185,21 @@ public struct MainStudioView: View {
         .background(palette.sidebarBg)
     }
 
+    /// Custom SwiftUI Button + Popover switcher (never flattened by AppKit NSPopUpButton)
     private var blogSwitcherHeader: some View {
-        Menu {
-            if !state.sites.isEmpty {
-                Section("Connected Blogs") {
-                    ForEach(state.sites) { site in
-                        Button {
-                            state.switchActiveSite(site)
-                        } label: {
-                            HStack {
-                                Text(site.name)
-                                if state.activeSite?.id == site.id {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-                Divider()
-            }
-            Button("+ Connect WordPress Blog…") {
-                state.showAddBlogSheet = true
-            }
+        Button {
+            showBlogSwitcher.toggle()
         } label: {
             HStack(spacing: 9) {
                 SiteFaviconView(
                     iconURL: state.activeSite?.iconURL,
                     fallbackName: state.activeSite?.name ?? "Q",
-                    accent: palette.accent,
+                    accent: palette.accentFill,
                     size: 28
                 )
                 VStack(alignment: .leading, spacing: 1) {
                     Text(state.activeSite?.name ?? "QuillPress")
-                        .font(.system(size: 13.5, weight: .bold))
+                        .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(palette.inkPrimary)
                         .lineLimit(1)
                     Text(state.activeSite?.hostLabel ?? "Add a WordPress blog")
@@ -217,22 +207,103 @@ public struct MainStudioView: View {
                         .foregroundStyle(palette.inkMuted)
                         .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(palette.inkMuted)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(palette.cardBg.opacity(0.65))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(blogSwitcherHover ? palette.cardBg : palette.cardBg.opacity(0.75))
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.hairline.opacity(0.8), lineWidth: 1))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(blogSwitcherHover ? palette.accent.opacity(0.35) : palette.hairline, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
+        .buttonStyle(.plain)
+        .onHover { blogSwitcherHover = $0 }
+        .popover(isPresented: $showBlogSwitcher, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 4) {
+                if !state.sites.isEmpty {
+                    Text("CONNECTED BLOGS")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.6)
+                        .foregroundStyle(palette.inkMuted)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 6)
+                        .padding(.bottom, 2)
+
+                    ForEach(state.sites) { site in
+                        let isCurrent = state.activeSite?.id == site.id
+                        Button {
+                            showBlogSwitcher = false
+                            state.switchActiveSite(site)
+                        } label: {
+                            HStack(spacing: 9) {
+                                SiteFaviconView(iconURL: site.iconURL, fallbackName: site.name, accent: palette.accentFill, size: 22)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(site.name)
+                                        .font(.system(size: 12.5, weight: isCurrent ? .semibold : .medium))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .lineLimit(1)
+                                    Text(site.hostLabel)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(palette.inkMuted)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if isCurrent {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(palette.accent)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(isCurrent ? palette.accentSoft : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Rectangle()
+                        .fill(palette.hairline)
+                        .frame(height: 1)
+                        .padding(.vertical, 4)
+                }
+
+                Button {
+                    showBlogSwitcher = false
+                    state.showAddBlogSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.accent)
+                        Text("Connect WordPress Blog…")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(8)
+            .frame(width: 248)
+            .background(palette.cardBg)
+            .preferredColorScheme(state.studioTheme.colorScheme)
+        }
     }
 
     private func sidebarNavRow(_ section: SidebarSection, count: Int) -> some View {
         let active = state.selectedSection == section
+        let hovered = hoveredSection == section
         return Button {
             state.selectedSection = section
             if section != .wire {
@@ -257,7 +328,7 @@ public struct MainStudioView: View {
                         .foregroundStyle(active ? palette.accent : palette.inkMuted)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(active ? palette.accentSoft : palette.elevatedBg.opacity(0.6))
+                        .background(active ? palette.accentSoft : palette.elevatedBg.opacity(0.7))
                         .clipShape(Capsule())
                 }
             }
@@ -265,14 +336,16 @@ public struct MainStudioView: View {
             .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(active ? palette.cardBg : Color.clear)
+                    .fill(active ? palette.cardBg : (hovered ? palette.elevatedBg.opacity(0.65) : Color.clear))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(active ? palette.hairline : Color.clear, lineWidth: 1)
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hoveredSection = $0 ? section : nil }
     }
 
     // MARK: - Rich Story Card List
@@ -280,7 +353,7 @@ public struct MainStudioView: View {
     private var storyListColumn: some View {
         let items = draftsForSection(state.selectedSection)
         return VStack(spacing: 0) {
-            // Search Bar
+            // Unified 52pt header matching studioTopBar hairline to the exact pixel
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
@@ -303,9 +376,10 @@ public struct MainStudioView: View {
             .background(palette.cardBg)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
-            .padding(12)
+            .padding(.horizontal, 12)
+            .frame(height: 52)
 
-            Rectangle().fill(palette.hairline.opacity(0.8)).frame(height: 1)
+            Rectangle().fill(palette.hairline).frame(height: 1)
 
             if items.isEmpty {
                 VStack(spacing: 10) {
@@ -448,7 +522,7 @@ public struct MainStudioView: View {
                 .font(.system(size: 13.5))
                 .foregroundStyle(palette.inkSecondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 400)
+                .frame(maxWidth: 440)
             HStack(spacing: 12) {
                 Button { state.createNewStory() } label: {
                     Label("New Story", systemImage: "square.and.pencil")
@@ -471,31 +545,33 @@ public struct MainStudioView: View {
             Spacer()
             ZStack {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(LinearGradient(colors: [palette.accent, Color(hex: 0x8F2318)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .fill(LinearGradient(colors: [palette.accentFill, Color(hex: 0x8F2318)], startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: 78, height: 78)
-                    .shadow(color: palette.accent.opacity(0.32), radius: 18, y: 8)
+                    .shadow(color: palette.accentFill.opacity(0.32), radius: 18, y: 8)
                 Text("Q")
                     .font(.system(size: 44, weight: .bold, design: .serif))
                     .foregroundStyle(Color(hex: 0xFAF8F4))
             }
 
             VStack(spacing: 8) {
-                Text("Welcome to QuillPress")
+                Text(ext.isPro ? "Welcome to QuillPress Pro" : "Welcome to QuillPress")
                     .font(.system(size: 32, weight: .bold, design: .serif))
                     .foregroundStyle(palette.inkPrimary)
-                Text("The open-source editorial writing studio for WordPress.\nVisual WYSIWYG writing, inline AI editing, and 1-click Gutenberg publishing.")
+                Text(ext.isPro
+                     ? "The native macOS editorial studio for WordPress.\nVisual WYSIWYG writing, inline AI editing, and 1-click Gutenberg publishing."
+                     : "The open-source editorial writing studio for WordPress.\nVisual WYSIWYG writing, multi-model AI drafting, and 1-click Gutenberg publishing.")
                     .font(.system(size: 14.5))
                     .foregroundStyle(palette.inkSecondary)
                     .multilineTextAlignment(.center)
                     .lineSpacing(3)
-                    .frame(maxWidth: 490)
+                    .frame(maxWidth: 580)
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 welcomeFeaturePill("Visual WYSIWYG", icon: "doc.richtext")
-                welcomeFeaturePill("Inline AI Copilot", icon: "sparkles")
+                welcomeFeaturePill(ext.has(.inlineAICopilot) ? "Inline AI Copilot" : "Multi-Model AI", icon: "sparkles")
                 welcomeFeaturePill("Any WordPress Blog", icon: "globe")
-                welcomeFeaturePill("100% Open Source", icon: "lock.open")
+                welcomeFeaturePill(ext.isPro ? "Pro Studio" : "100% Open Source", icon: ext.isPro ? "star.circle" : "lock.open")
             }
 
             HStack(spacing: 12) {

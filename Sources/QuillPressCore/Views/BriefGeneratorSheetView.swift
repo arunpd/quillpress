@@ -109,13 +109,12 @@ struct BriefGeneratorSheetView: View {
                 Button {
                     let u = sourceURL; let a = angle; let n = notes; let pub = urgentPublish
                     dismiss()
-                    state.createNewStory()
-                    Task { await state.draftFromURLIntoCurrentStory(sourceURL: u, angle: a, pastedNotes: n, publishNow: pub) }
+                    Task { await state.draftFromURLIntoCurrentStory(sourceURL: u, angle: a, pastedNotes: n, publishNow: pub, createNewDraft: true) }
                 } label: {
                     Label(urgentPublish ? "Draft & Publish Now" : "Draft Story", systemImage: urgentPublish ? "bolt.fill" : "sparkles")
                 }
                 .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: true))
-                .disabled(sourceURL.trimmingCharacters(in: .whitespaces).isEmpty && angle.trimmingCharacters(in: .whitespaces).isEmpty && notes.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(state.isBusy || (sourceURL.trimmingCharacters(in: .whitespaces).isEmpty && angle.trimmingCharacters(in: .whitespaces).isEmpty && notes.trimmingCharacters(in: .whitespaces).isEmpty))
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 14)

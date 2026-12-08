@@ -32,6 +32,8 @@ struct WPPublishResult: Sendable {
     let link: String
     let slug: String
     let status: String
+    let resolvedHTML: String
+    let featuredMediaId: Int?
 }
 
 enum WordPressService {
@@ -284,6 +286,16 @@ enum WordPressService {
             default: status = .wpDraft
             }
 
+            var scheduledDate: Date? = nil
+            if status == .scheduled {
+                if let gmt = item["date_gmt"] as? String {
+                    scheduledDate = parseWPDate(gmt, isGMT: true)
+                }
+                if scheduledDate == nil, let local = item["date"] as? String {
+                    scheduledDate = parseWPDate(local, isGMT: false)
+                }
+            }
+
             return ArticleDraft(
                 siteId: site.id,
                 remoteWPId: id,
@@ -300,7 +312,7 @@ enum WordPressService {
                 featuredMediaId: (featId ?? 0) > 0 ? featId : nil,
                 remoteFeaturedImageURL: featURL,
                 status: status,
-                scheduledDate: nil,
+                scheduledDate: scheduledDate,
                 publishedURL: link,
                 sourceURL: "",
                 sourceName: site.name,
@@ -309,9 +321,40 @@ enum WordPressService {
         }
     }
 
+    private static func parseWPDate(_ raw: String, isGMT: Bool) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("0000-00-00") else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: trimmed) { return d }
+        if isGMT, let d = iso.date(from: trimmed + "Z") { return d }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = isGMT ? TimeZone(secondsFromGMT: 0) : .current
+        for fmt in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"] {
+            df.dateFormat = fmt
+            if let d = df.date(from: trimmed) { return d }
+        }
+        return nil
+    }
+
     static func uploadImageData(_ imageData: Data, filename: String, altText: String, site: WPSiteConfig, appPassword: String) async throws -> (id: Int, sourceURL: String) {
-        let compressed = compressToJPEG(data: imageData, maxWidth: 1600) ?? imageData
-        let cleanName = filename.isEmpty ? "image-\(Int(Date().timeIntervalSince1970)).jpg" : filename
+        let payloadData: Data
+        let contentType: String
+        var cleanName = filename.isEmpty ? "image-\(Int(Date().timeIntervalSince1970)).jpg" : filename
+
+        if let compressed = compressToJPEG(data: imageData, maxWidth: 1600) {
+            payloadData = compressed
+            contentType = "image/jpeg"
+        } else {
+            payloadData = imageData
+            let detected = detectImageMIME(data: imageData)
+            contentType = detected.mime
+            if !cleanName.lowercased().hasSuffix(".\(detected.ext)") {
+                let base = (cleanName as NSString).deletingPathExtension
+                cleanName = "\(base.isEmpty ? "image" : base).\(detected.ext)"
+            }
+        }
 
         guard let url = URL(string: "\(site.normalizedBaseURL)/wp-json/wp/v2/media") else {
             throw NSError(domain: "QuillPress.WP", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid media endpoint."])
@@ -319,9 +362,9 @@ enum WordPressService {
         var req = URLRequest(url: url, timeoutInterval: 60)
         req.httpMethod = "POST"
         req.setValue(authHeader(username: site.username, appPassword: appPassword), forHTTPHeaderField: "Authorization")
-        req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         req.setValue("attachment; filename=\"\(cleanName)\"", forHTTPHeaderField: "Content-Disposition")
-        req.httpBody = compressed
+        req.httpBody = payloadData
 
         let (data, resp) = try await URLSession.shared.data(for: req)
         try validateHTTP(resp, data: data)
@@ -342,6 +385,22 @@ enum WordPressService {
             _ = try? await URLSession.shared.data(for: altReq)
         }
         return (mediaId, sourceURL)
+    }
+
+    private static func detectImageMIME(data: Data) -> (mime: String, ext: String) {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.count >= 8, bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 {
+            return ("image/png", "png")
+        }
+        if bytes.count >= 12,
+           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
+            return ("image/webp", "webp")
+        }
+        if bytes.count >= 3, bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46 {
+            return ("image/gif", "gif")
+        }
+        return ("image/jpeg", "jpg")
     }
 
     static func uploadMedia(localPath: String, altText: String, site: WPSiteConfig, appPassword: String) async throws -> (id: Int, sourceURL: String) {
@@ -383,7 +442,8 @@ enum WordPressService {
         targetWPStatus: String,
         scheduledDate: Date?,
         site: WPSiteConfig,
-        appPassword: String
+        appPassword: String,
+        includeCustomEditorialMeta: Bool = false
     ) async throws -> WPPublishResult {
         guard !appPassword.isEmpty else {
             throw NSError(domain: "QuillPress.WP", code: 401, userInfo: [NSLocalizedDescriptionKey: "Not signed in to \(site.name). Open Preferences → Blogs to connect."])
@@ -448,8 +508,10 @@ enum WordPressService {
         }
 
         var metaDict: [String: String] = [:]
-        if !cleanTakeaways.isEmpty { metaDict["_trakin_key_takeaways"] = cleanTakeaways }
-        if !cleanSpotlight.isEmpty { metaDict["_trakin_spotlight_fact"] = cleanSpotlight }
+        if includeCustomEditorialMeta {
+            if !cleanTakeaways.isEmpty { metaDict["_trakin_key_takeaways"] = cleanTakeaways }
+            if !cleanSpotlight.isEmpty { metaDict["_trakin_spotlight_fact"] = cleanSpotlight }
+        }
         if !cleanMetaDesc.isEmpty { metaDict["_yoast_wpseo_metadesc"] = cleanMetaDesc }
         if !metaDict.isEmpty {
             payload["meta"] = metaDict
@@ -472,18 +534,21 @@ enum WordPressService {
             postId: postId,
             link: (json["link"] as? String) ?? "",
             slug: (json["slug"] as? String) ?? draft.slug,
-            status: (json["status"] as? String) ?? targetWPStatus
+            status: (json["status"] as? String) ?? targetWPStatus,
+            resolvedHTML: resolvedHTML,
+            featuredMediaId: mediaId
         )
     }
 
-    private static func compressToJPEG(data: Data, maxWidth: CGFloat) -> Data? {
+    static func compressToJPEG(data: Data, maxWidth: CGFloat) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let width = CGFloat(cgImage.width)
         let height = CGFloat(cgImage.height)
+        guard width > 0, height > 0 else { return nil }
         let scale = width > maxWidth ? (maxWidth / width) : 1.0
-        let newW = Int(width * scale)
-        let newH = Int(height * scale)
+        let newW = max(1, Int(width * scale))
+        let newH = max(1, Int(height * scale))
 
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
@@ -501,6 +566,9 @@ enum WordPressService {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
         NSGraphicsContext.current?.imageInterpolation = .high
+        // Composite onto solid white so transparent PNGs never turn black when encoded to JPEG
+        NSColor.white.setFill()
+        NSBezierPath(rect: NSRect(x: 0, y: 0, width: newW, height: newH)).fill()
         NSImage(cgImage: cgImage, size: NSSize(width: width, height: height))
             .draw(in: NSRect(x: 0, y: 0, width: newW, height: newH))
         NSGraphicsContext.restoreGraphicsState()

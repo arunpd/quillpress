@@ -9,10 +9,12 @@ struct PaletteCommand: Identifiable {
     let run: () -> Void
 }
 
-/// Raycast / Linear-style ⌘K Command Palette for instant studio control
+/// Raycast / Linear-style ⌘K Command Palette with full keyboard (↑/↓/↵/ESC) & hover selection
 struct CommandPaletteView: View {
     @Bindable var state: AppState
     @State private var query = ""
+    @State private var selectedIndex = 0
+    @State private var hoveredIndex: Int? = nil
     @FocusState private var focused: Bool
 
     private var palette: EditorialPalette { state.palette }
@@ -26,7 +28,7 @@ struct CommandPaletteView: View {
                 state.showBriefGeneratorSheet = true
             },
             PaletteCommand(title: "Open Publish Pre-Flight", subtitle: "Preview Google SEO, social card & publish", icon: "paperplane.fill", shortcut: "⌘⇧P") {
-                if state.selectedDraftIndex != nil { state.showPublishSheet = true }
+                if state.selectedDraftId != nil { state.showPublishSheet = true }
             },
             PaletteCommand(title: state.isFocusMode ? "Exit Focus Mode" : "Enter Focus Mode", subtitle: "Hide sidebar & list for distraction-free writing", icon: "eye", shortcut: "⌘\\") {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { state.isFocusMode.toggle() }
@@ -34,7 +36,7 @@ struct CommandPaletteView: View {
             PaletteCommand(title: "AI: Humanize & Remove AI Clichés", subtitle: "Rewrite current story in crisp human journalism voice", icon: "wand.and.stars", shortcut: "") {
                 Task { await state.runWholeDraftAIAssist(instruction: "Rewrite to sound 100% natural, crisp, and human-written with zero AI clichés or em-dashes while keeping all facts accurate.") }
             },
-            PaletteCommand(title: "Strip All Em-Dashes Instantly", subtitle: "Deterministic human-voice punctuation cleanup", icon: "textformat.abc", shortcut: "") {
+            PaletteCommand(title: "Strip All Em-Dashes Instantly", subtitle: "Deterministic human-voice punctuation cleanup", icon: "scissors", shortcut: "") {
                 state.stripAllLongDashesInSelected()
             },
             PaletteCommand(title: "Sync WordPress Categories & Posts", subtitle: "Refresh active blog data", icon: "arrow.triangle.2.circlepath", shortcut: "⌘R") {
@@ -100,70 +102,107 @@ struct CommandPaletteView: View {
                         .foregroundStyle(palette.inkPrimary)
                         .focused($focused)
                         .onSubmit {
-                            if let first = filtered.first {
-                                state.showCommandPalette = false
-                                first.run()
-                            }
+                            runSelected()
                         }
-                    Text("ESC")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(palette.inkMuted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(palette.elevatedBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .onChange(of: query) { _, _ in
+                            selectedIndex = 0
+                        }
+                    Button {
+                        state.showCommandPalette = false
+                    } label: {
+                        Text("ESC")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(palette.inkSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3.5)
+                            .background(palette.elevatedBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close Command Palette (Esc)")
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 15)
 
                 Rectangle().fill(palette.hairline).frame(height: 1)
 
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(filtered) { cmd in
-                            Button {
-                                state.showCommandPalette = false
-                                cmd.run()
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: cmd.icon)
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(palette.accent)
-                                        .frame(width: 26, height: 26)
-                                        .background(palette.accentSoft)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            let items = filtered
+                            if items.isEmpty {
+                                Text("No matching commands")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(palette.inkMuted)
+                                    .padding(.vertical, 28)
+                                    .frame(maxWidth: .infinity)
+                            } else {
+                                ForEach(Array(items.enumerated()), id: \.element.id) { idx, cmd in
+                                    let isSelected = idx == selectedIndex
+                                    let isHovered = hoveredIndex == idx
+                                    Button {
+                                        state.showCommandPalette = false
+                                        cmd.run()
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: cmd.icon)
+                                                .font(.system(size: 13.5, weight: .medium))
+                                                .foregroundStyle(palette.accent)
+                                                .frame(width: 28, height: 28)
+                                                .background(isSelected ? palette.accent.opacity(0.18) : palette.accentSoft)
+                                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(cmd.title)
-                                            .font(.system(size: 13.5, weight: .medium))
-                                            .foregroundStyle(palette.inkPrimary)
-                                            .lineLimit(1)
-                                        Text(cmd.subtitle)
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(palette.inkMuted)
-                                            .lineLimit(1)
+                                            VStack(alignment: .leading, spacing: 1.5) {
+                                                Text(cmd.title)
+                                                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                                                    .foregroundStyle(palette.inkPrimary)
+                                                    .lineLimit(1)
+                                                Text(cmd.subtitle)
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(palette.inkMuted)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer()
+                                            if !cmd.shortcut.isEmpty {
+                                                Text(cmd.shortcut)
+                                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                                    .foregroundStyle(palette.inkSecondary)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 3)
+                                                    .background(palette.elevatedBg)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                            }
+                                        }
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(isSelected ? palette.accentSoft : (isHovered ? palette.elevatedBg.opacity(0.7) : Color.clear))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .stroke(isSelected ? palette.accent.opacity(0.32) : Color.clear, lineWidth: 1)
+                                        )
+                                        .contentShape(Rectangle())
                                     }
-                                    Spacer()
-                                    if !cmd.shortcut.isEmpty {
-                                        Text(cmd.shortcut)
-                                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(palette.inkMuted)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3)
-                                            .background(palette.elevatedBg)
-                                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    .buttonStyle(.plain)
+                                    .id(idx)
+                                    .onHover { isOver in
+                                        hoveredIndex = isOver ? idx : nil
+                                        if isOver { selectedIndex = idx }
                                     }
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .padding(8)
+                    }
+                    .frame(maxHeight: 360)
+                    .onChange(of: selectedIndex) { _, newIdx in
+                        withAnimation(.easeOut(duration: 0.1)) {
+                            proxy.scrollTo(newIdx, anchor: .center)
                         }
                     }
-                    .padding(8)
                 }
-                .frame(maxHeight: 350)
             }
             .frame(width: 560)
             .background(palette.cardBg)
@@ -172,7 +211,32 @@ struct CommandPaletteView: View {
             .shadow(color: .black.opacity(0.24), radius: 34, y: 14)
             .padding(.bottom, 80)
         }
-        .onAppear { focused = true }
+        .onAppear {
+            selectedIndex = 0
+            focused = true
+        }
+        .onKeyPress(.downArrow) {
+            let count = filtered.count
+            if count > 0 { selectedIndex = (selectedIndex + 1) % count }
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            let count = filtered.count
+            if count > 0 { selectedIndex = (selectedIndex - 1 + count) % count }
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            state.showCommandPalette = false
+            return .handled
+        }
         .onExitCommand { state.showCommandPalette = false }
+    }
+
+    private func runSelected() {
+        let items = filtered
+        guard !items.isEmpty else { return }
+        let idx = min(max(selectedIndex, 0), items.count - 1)
+        state.showCommandPalette = false
+        items[idx].run()
     }
 }

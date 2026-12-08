@@ -55,5 +55,5 @@ QuillPress/
 
 `Package.swift` automatically detects whether `Sources/QuillPressPro/` is present:
 
-1. **Public MIT Repo (`github.com/yourorg/quillpress`):** Include everything **except** `Sources/QuillPressPro/` and `Sources/QuillPressProApp/`. Anyone cloning the repo runs `swift build` or `./scripts/build_app_bundle.sh core` and gets a clean, fully functional MIT macOS app with zero broken buttons or dead code.
-2. **Private Pro Repo / Git Submodule:** Keep `Sources/QuillPressPro/` and `Sources/QuillPressProApp/` in a private repository (or private submodule mounted into `Sources/`). Running `./scripts/build_app_bundle.sh pro` automatically builds `QuillPress Pro.app` and `QuillPress-Pro-1.0.0.dmg`.
+1. **Public MIT Repo (`github.com/arunpd/quillpress`):** Include everything **except** `Sources/QuillPressPro/` and `Sources/QuillPressProApp/`. Anyone cloning the repo runs `swift build` or `./scripts/build_app_bundle.sh core` and gets a clean, fully functional MIT macOS app with zero broken buttons or dead code.
+2. **Private Pro Repo (`wpoid.com/quillpress-pro`):** Keep `Sources/QuillPressPro/` and `Sources/QuillPressProApp/` in a private repository (or private submodule mounted into `Sources/`). Running `./scripts/build_app_bundle.sh pro` automatically builds `QuillPress Pro.app` and `QuillPress-Pro-1.0.0.dmg`.

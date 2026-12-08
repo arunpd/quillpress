@@ -23,6 +23,9 @@ struct QuillPressCommunityApp: App {
                 .onOpenURL { url in
                     _ = NativeURLCallbackBroker.shared.handleIncomingURL(url)
                 }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    state.saveStateImmediately()
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1320, height: 840)

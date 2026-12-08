@@ -5,7 +5,7 @@ struct AddBlogSheetView: View {
     @Bindable var state: AppState
     @Environment(\.dismiss) private var dismiss
 
-    enum AuthTab: String, CaseIterable, Identifiable {
+    enum AuthTab: String, CaseIterable, Identifiable, Hashable {
         case browser = "Browser Sign-In (Universal)"
         case password = "Username & Password"
         var id: String { rawValue }
@@ -67,6 +67,9 @@ struct AddBlogSheetView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                                 .onSubmit { runDiscovery() }
+                                .onChange(of: rawURL) { _, _ in
+                                    discovered = nil
+                                }
 
                             Button {
                                 runDiscovery()
@@ -129,12 +132,11 @@ struct AddBlogSheetView: View {
                             .tracking(0.7)
                             .foregroundStyle(palette.inkMuted)
 
-                        Picker("", selection: $authTab) {
-                            ForEach(AuthTab.allCases) { tab in
-                                Text(tab.rawValue).tag(tab)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                        EditorialSegmentedControl(
+                            options: AuthTab.allCases,
+                            selection: $authTab,
+                            palette: palette
+                        ) { $0.rawValue }
 
                         if authTab == .browser {
                             VStack(alignment: .leading, spacing: 8) {
@@ -248,10 +250,14 @@ struct AddBlogSheetView: View {
                 isDiscovering = false
             }
 
+            let succeeded: Bool
             if authTab == .browser {
-                _ = await state.addBlogViaBrowserAuth(blogName: blogName, discovered: resolved)
+                succeeded = await state.addBlogViaBrowserAuth(blogName: blogName, discovered: resolved)
             } else {
-                _ = await state.addBlogViaPassword(blogName: blogName, discovered: resolved, username: username, password: password)
+                succeeded = await state.addBlogViaPassword(blogName: blogName, discovered: resolved, username: username, password: password)
+            }
+            if succeeded {
+                dismiss()
             }
         }
     }
