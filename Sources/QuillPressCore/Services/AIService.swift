@@ -511,7 +511,12 @@ public enum AIService {
                         } else if ch == "}" {
                             depth -= 1
                             if depth == 0 {
-                                return String(text[idx...cur])
+                                let candidate = String(text[idx...cur])
+                                if let data = candidate.data(using: .utf8),
+                                   (try? JSONSerialization.jsonObject(with: data)) is [String: Any] {
+                                    return candidate
+                                }
+                                break
                             }
                         }
                     }
