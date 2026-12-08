@@ -10,6 +10,13 @@ public struct SettingsView: View {
 
         var id: String { rawValue }
 
+        func title(isPro: Bool) -> String {
+            if self == .license && !isPro {
+                return "Upgrade to Pro"
+            }
+            return rawValue
+        }
+
         var icon: String {
             switch self {
             case .blogs: return "globe"
@@ -41,9 +48,7 @@ public struct SettingsView: View {
         if StudioExtensionRegistry.shared.has(.newsWireDiscovery) {
             tabs.append(.feeds)
         }
-        if StudioExtensionRegistry.shared.provider.makeLicenseSettingsTab(state: state) != nil {
-            tabs.append(.license)
-        }
+        tabs.append(.license)
         return tabs
     }
 
@@ -60,7 +65,7 @@ public struct SettingsView: View {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 12, weight: active ? .semibold : .medium))
                                 .foregroundStyle(active ? palette.accent : palette.inkSecondary)
-                            Text(tab.rawValue)
+                            Text(tab.title(isPro: StudioExtensionRegistry.shared.isPro))
                                 .font(.system(size: 12, weight: active ? .semibold : .medium))
                                 .foregroundStyle(active ? palette.inkPrimary : palette.inkSecondary)
                                 .lineLimit(1)
@@ -101,6 +106,8 @@ public struct SettingsView: View {
                 case .license:
                     if let proTab = StudioExtensionRegistry.shared.provider.makeLicenseSettingsTab(state: state) {
                         proTab
+                    } else {
+                        CoreProUpgradeTabView(state: state)
                     }
                 }
             }
@@ -470,6 +477,40 @@ public struct SettingsView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                         .onChange(of: state.houseStylePrompt) { _, _ in state.saveState() }
+                }
+
+                // Software Updates (OTA)
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Software Updates (v\(UpdateService.currentAppVersion))")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(palette.inkPrimary)
+                        Text(state.lastUpdateCheckNote ?? "Checks wpoid.com automatically for new \(StudioExtensionRegistry.shared.edition.rawValue) releases.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.inkSecondary)
+                    }
+                    Spacer()
+                    Button(state.isCheckingUpdates ? "Checking…" : "Check for Updates") {
+                        Task { await state.checkForUpdates(silent: false) }
+                    }
+                    .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
+                    .disabled(state.isCheckingUpdates)
+                }
+                .padding(12)
+                .background(palette.sidebarBg)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.hairline, lineWidth: 1))
+
+                if !StudioExtensionRegistry.shared.isPro {
+                    Toggle("Show Pro feature previews in sidebar, editor & publish pre-flight", isOn: $state.showProFeaturePreviews)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.inkSecondary)
+                        .onChange(of: state.showProFeaturePreviews) { _, enabled in
+                            if !enabled && state.selectedSection == .wire {
+                                state.selectedSection = .drafts
+                            }
+                            state.saveStateImmediately()
+                        }
                 }
             }
             .padding(22)

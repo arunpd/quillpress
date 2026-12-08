@@ -430,6 +430,7 @@ struct PersistedStudioState: Codable {
     var useWebGrounding: Bool = false
     var houseStylePrompt: String = AIService.defaultHouseStyle
     var studioTheme: StudioTheme = .paper
+    var showProFeaturePreviews: Bool = true
 
     init(
         sites: [WPSiteConfig],
@@ -446,7 +447,8 @@ struct PersistedStudioState: Codable {
         ollamaBaseURL: String,
         useWebGrounding: Bool,
         houseStylePrompt: String,
-        studioTheme: StudioTheme
+        studioTheme: StudioTheme,
+        showProFeaturePreviews: Bool = true
     ) {
         self.sites = sites
         self.activeSiteId = activeSiteId
@@ -463,6 +465,7 @@ struct PersistedStudioState: Codable {
         self.useWebGrounding = useWebGrounding
         self.houseStylePrompt = houseStylePrompt
         self.studioTheme = studioTheme
+        self.showProFeaturePreviews = showProFeaturePreviews
     }
 
     init(from decoder: Decoder) throws {
@@ -482,5 +485,6 @@ struct PersistedStudioState: Codable {
         useWebGrounding = (try? c.decodeIfPresent(Bool.self, forKey: .useWebGrounding)) ?? false
         houseStylePrompt = (try? c.decodeIfPresent(String.self, forKey: .houseStylePrompt)) ?? AIService.defaultHouseStyle
         studioTheme = (try? c.decodeIfPresent(StudioTheme.self, forKey: .studioTheme)) ?? .paper
+        showProFeaturePreviews = (try? c.decodeIfPresent(Bool.self, forKey: .showProFeaturePreviews)) ?? true
     }
 }

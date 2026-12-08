@@ -384,6 +384,14 @@ struct EditorStudioView: View {
                             }
                         }
                         Rectangle().fill(palette.hairline).frame(height: 1).padding(.vertical, 4)
+                    } else if state.showProFeaturePreviews {
+                        aiPolishPopoverRow("Draft from Source URL (Pro)…", icon: "link.badge.plus") {
+                            state.activeProUpgradeTopic = .urlExtractor
+                        }
+                        aiPolishPopoverRow("Inline Passage AI Copilot (Pro)…", icon: "text.bubble") {
+                            state.activeProUpgradeTopic = .inlineCopilot
+                        }
+                        Rectangle().fill(palette.hairline).frame(height: 1).padding(.vertical, 4)
                     }
                     aiPolishPopoverRow("Humanize & Remove AI Clichés", icon: "sparkles") {
                         Task { await state.runWholeDraftAIAssist(instruction: "Rewrite to sound 100% natural, crisp, and human-written. Remove any AI filler words, stiff transitions, or em-dashes while preserving every fact.") }

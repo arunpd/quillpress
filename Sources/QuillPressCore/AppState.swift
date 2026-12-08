@@ -19,7 +19,15 @@ public final class AppState {
     public var showPublishSheet: Bool = false
     public var showCommandPalette: Bool = false
     public var showBriefGeneratorSheet: Bool = false
+    public var showUpdateSheet: Bool = false
+    public var activeProUpgradeTopic: ProFeatureTopic? = nil
     public var triggerEditorRevision: Int = 0
+
+    // Open-Core Goodwill Preference & OTA Updates
+    public var showProFeaturePreviews: Bool = true
+    public var availableUpdate: AppUpdateInfo? = nil
+    public var isCheckingUpdates: Bool = false
+    public var lastUpdateCheckNote: String? = nil
 
     // Observable Keychain/Settings revision ticks & cached credential state (avoids sync Keychain IPC in SwiftUI body)
     public var authRevision: Int = 0
@@ -238,7 +246,43 @@ public final class AppState {
         useWebGrounding = saved.useWebGrounding
         houseStylePrompt = saved.houseStylePrompt.isEmpty ? AIService.defaultHouseStyle : saved.houseStylePrompt
         studioTheme = saved.studioTheme
+        showProFeaturePreviews = saved.showProFeaturePreviews
         selectedDraftId = activeDraftsList.first?.id
+    }
+
+    /// Polite background OTA update check (at most once every 12 hours, delayed after startup).
+    public func scheduleAutomaticUpdateCheck() {
+        guard UpdateService.shouldRunAutomaticCheck else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard let self else { return }
+            UpdateService.recordAutomaticCheckNow()
+            await self.checkForUpdates(silent: true)
+        }
+    }
+
+    public func checkForUpdates(silent: Bool = false) async {
+        guard !isCheckingUpdates else { return }
+        isCheckingUpdates = true
+        defer { isCheckingUpdates = false }
+        if !silent {
+            showUpdateSheet = true
+        }
+        do {
+            let info = try await UpdateService.checkForUpdates(edition: StudioExtensionRegistry.shared.edition)
+            availableUpdate = info
+            lastUpdateCheckNote = info.updateAvailable
+                ? "Version \(info.latestVersion) is available."
+                : "You're up to date (v\(info.currentVersion))."
+            if !silent && !info.updateAvailable {
+                showToast("QuillPress v\(info.currentVersion) is up to date")
+            }
+        } catch {
+            lastUpdateCheckNote = "Could not reach update server: \(error.localizedDescription)"
+            if !silent {
+                errorToast = "Update check failed: \(error.localizedDescription)"
+            }
+        }
     }
 
     /// Debounced persistence for frequent edits (keystrokes / WYSIWYG typing)
@@ -274,7 +318,8 @@ public final class AppState {
             ollamaBaseURL: ollamaBaseURL,
             useWebGrounding: useWebGrounding,
             houseStylePrompt: houseStylePrompt,
-            studioTheme: studioTheme
+            studioTheme: studioTheme,
+            showProFeaturePreviews: showProFeaturePreviews
         )
         let targetURL = stateFileURL
         Task.detached(priority: .utility) {

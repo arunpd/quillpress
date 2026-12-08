@@ -44,6 +44,9 @@ struct CommandPaletteView: View {
             },
             PaletteCommand(title: "Connect Another WordPress Blog", subtitle: "Auto-discover any WordPress site", icon: "plus.circle", shortcut: "") {
                 state.showAddBlogSheet = true
+            },
+            PaletteCommand(title: "Check for Updates…", subtitle: "Check wpoid.com for new QuillPress releases", icon: "arrow.down.circle", shortcut: "") {
+                Task { await state.checkForUpdates(silent: false) }
             }
         ]
 
@@ -53,6 +56,24 @@ struct CommandPaletteView: View {
                     state.selectedSection = .wire
                 },
                 at: 6
+            )
+        } else if state.showProFeaturePreviews {
+            cmds.insert(
+                PaletteCommand(title: "News Wire & URL-to-Story Hub", subtitle: "Preview RSS discovery & 3-tier URL extraction", icon: "antenna.radiowaves.left.and.right", shortcut: "PRO") {
+                    state.selectedSection = .wire
+                },
+                at: 6
+            )
+            cmds.insert(
+                PaletteCommand(title: "Inline AI Passage Copilot", subtitle: "Select text to humanize or rewrite with inline diff", icon: "text.bubble", shortcut: "PRO") {
+                    state.activeProUpgradeTopic = .inlineCopilot
+                },
+                at: 7
+            )
+            cmds.append(
+                PaletteCommand(title: "Upgrade to QuillPress Pro or Enter License Key", subtitle: "$49 one-time · Instant Core → Pro migration", icon: "star.circle.fill", shortcut: "PRO") {
+                    state.activeProUpgradeTopic = .upgrade
+                }
             )
         }
 

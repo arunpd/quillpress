@@ -351,27 +351,81 @@ struct PublishSheetView: View {
     }
 
     private var corePublishSummaryCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionLabel("Article Overview")
-            VStack(alignment: .leading, spacing: 6) {
-                Text(draft.title.isEmpty ? "Untitled Story" : draft.title)
-                    .font(.system(size: 17, weight: .bold, design: .serif))
-                    .foregroundStyle(palette.inkPrimary)
-                Text(fullPermalink)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(palette.inkMuted)
-                if !draft.excerpt.isEmpty {
-                    Text(draft.excerpt)
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.inkSecondary)
-                        .padding(.top, 2)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                sectionLabel("Article Overview")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(draft.title.isEmpty ? "Untitled Story" : draft.title)
+                        .font(.system(size: 17, weight: .bold, design: .serif))
+                        .foregroundStyle(palette.inkPrimary)
+                    Text(fullPermalink)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(palette.inkMuted)
+                    if !draft.excerpt.isEmpty {
+                        Text(draft.excerpt)
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.inkSecondary)
+                            .padding(.top, 2)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 1))
+            }
+
+            if state.showProFeaturePreviews {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        sectionLabel("Google SERP & Social Card Previews")
+                        Spacer()
+                        Text("PRO")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(palette.accentSoft)
+                            .clipShape(Capsule())
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(siteHost)
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.inkMuted)
+                        Text(draft.title.isEmpty ? "Your Headline in Google Search Results" : draft.title)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(Color.blue.opacity(0.85))
+                            .lineLimit(1)
+                        Text(draft.metaDescription.isEmpty
+                             ? "Preview exact Google truncation, X/LinkedIn social cards, and WhatsApp link metadata before hitting publish."
+                             : draft.metaDescription)
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.inkSecondary)
+                            .lineLimit(2)
+
+                        Divider().padding(.vertical, 4)
+
+                        HStack(spacing: 10) {
+                            Text("Included in QuillPress Pro ($49 one-time)")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(palette.inkSecondary)
+                            Spacer()
+                            Button("Unlock Previews →") {
+                                dismiss()
+                                state.activeProUpgradeTopic = .serpPreviews
+                            }
+                            .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.sidebarBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                 }
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.cardBg)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 1))
         }
     }
 }

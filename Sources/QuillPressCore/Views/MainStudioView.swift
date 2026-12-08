@@ -29,8 +29,12 @@ public struct MainStudioView: View {
                         Rectangle().fill(palette.hairline).frame(width: 1)
                     }
 
-                    if state.selectedSection == .wire, let wireView = ext.provider.makeDiscoveryWireView(state: state) {
-                        wireView
+                    if state.selectedSection == .wire {
+                        if let wireView = ext.provider.makeDiscoveryWireView(state: state) {
+                            wireView
+                        } else {
+                            ProWirePreviewView(state: state)
+                        }
                     } else {
                         if !state.isFocusMode {
                             storyListColumn
@@ -74,6 +78,12 @@ public struct MainStudioView: View {
         .sheet(isPresented: $state.showBriefGeneratorSheet) {
             BriefGeneratorSheetView(state: state)
         }
+        .sheet(item: $state.activeProUpgradeTopic) { topic in
+            ProUpgradeSheetView(state: state, topic: topic)
+        }
+        .sheet(isPresented: $state.showUpdateSheet) {
+            UpdateSheetView(state: state)
+        }
     }
 
     // MARK: - Editorial Sidebar
@@ -115,6 +125,8 @@ public struct MainStudioView: View {
                 sidebarNavRow(.drafts, count: state.activeDraftsList.count)
                 if ext.has(.newsWireDiscovery) {
                     sidebarNavRow(.wire, count: state.freshWireItems.count)
+                } else if state.showProFeaturePreviews {
+                    sidebarProPreviewRow(.wire)
                 }
                 sidebarNavRow(.scheduled, count: state.scheduledDrafts.count)
                 sidebarNavRow(.published, count: state.publishedDrafts.count)
@@ -122,6 +134,33 @@ public struct MainStudioView: View {
             .padding(.horizontal, 10)
 
             Spacer()
+
+            if let update = state.availableUpdate, update.updateAvailable {
+                Button {
+                    state.showUpdateSheet = true
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.sage)
+                        Text("Update v\(update.latestVersion)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(palette.inkMuted)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(palette.cardBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.sage.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+            }
 
             Rectangle().fill(palette.hairline).frame(height: 1)
 
@@ -137,6 +176,21 @@ public struct MainStudioView: View {
                         .background(ext.isPro ? palette.accentSoft : palette.elevatedBg)
                         .clipShape(Capsule())
                     Spacer()
+                    if !ext.isPro && state.showProFeaturePreviews {
+                        Button {
+                            state.activeProUpgradeTopic = .upgrade
+                        } label: {
+                            Text("Upgrade ✦")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(palette.accentSoft)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Explore QuillPress Pro or paste a license key")
+                    }
                 }
                 HStack(spacing: 7) {
                     Circle()
@@ -299,6 +353,46 @@ public struct MainStudioView: View {
             .background(palette.cardBg)
             .preferredColorScheme(state.studioTheme.colorScheme)
         }
+    }
+
+    private func sidebarProPreviewRow(_ section: SidebarSection) -> some View {
+        let active = state.selectedSection == section
+        let hovered = hoveredSection == section
+        return Button {
+            state.selectedSection = section
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: section.icon)
+                    .font(.system(size: 13, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? palette.accent : palette.inkSecondary)
+                    .frame(width: 18)
+                Text(section.rawValue)
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? palette.inkPrimary : palette.inkSecondary)
+                Spacer()
+                Text("PRO")
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.5)
+                    .foregroundStyle(palette.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(palette.accentSoft)
+                    .clipShape(Capsule())
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(active ? palette.cardBg : (hovered ? palette.elevatedBg.opacity(0.65) : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(active ? palette.hairline : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredSection = $0 ? section : (hoveredSection == section ? nil : hoveredSection) }
     }
 
     private func sidebarNavRow(_ section: SidebarSection, count: Int) -> some View {
