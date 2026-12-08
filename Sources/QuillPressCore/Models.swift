@@ -1,0 +1,433 @@
+import Foundation
+
+public enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
+    case drafts = "Drafts"
+    case wire = "News Wire"
+    case scheduled = "Scheduled"
+    case published = "Published"
+
+    public var id: String { rawValue }
+
+    public var icon: String {
+        switch self {
+        case .drafts: return "doc.richtext"
+        case .wire: return "antenna.radiowaves.left.and.right"
+        case .scheduled: return "clock.badge.checkmark"
+        case .published: return "checkmark.seal"
+        }
+    }
+}
+
+public enum DraftStatus: String, Codable, CaseIterable, Sendable {
+    case aiDraft = "AI Draft"
+    case localDraft = "Draft"
+    case pendingReview = "In Review"
+    case wpDraft = "WP Draft"
+    case scheduled = "Scheduled"
+    case published = "Published"
+
+    public var shortLabel: String { rawValue }
+}
+
+public enum AIAuthMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case apiKey = "API Key"
+    case oauth = "OAuth Sign-In"
+    public var id: String { rawValue }
+}
+
+public struct OAuthProviderSettings: Codable, Equatable, Sendable {
+    public var clientId: String
+    public var clientSecret: String
+    public var authorizeURL: String
+    public var tokenURL: String
+    public var scopes: String
+    public var customAPIBaseURL: String
+
+    public init(clientId: String, clientSecret: String, authorizeURL: String, tokenURL: String, scopes: String, customAPIBaseURL: String) {
+        self.clientId = clientId
+        self.clientSecret = clientSecret
+        self.authorizeURL = authorizeURL
+        self.tokenURL = tokenURL
+        self.scopes = scopes
+        self.customAPIBaseURL = customAPIBaseURL
+    }
+
+    public static func defaults(for provider: AIProvider) -> OAuthProviderSettings {
+        switch provider {
+        case .gemini:
+            return OAuthProviderSettings(
+                clientId: "",
+                clientSecret: "",
+                authorizeURL: "https://accounts.google.com/o/oauth2/v2/auth",
+                tokenURL: "https://oauth2.googleapis.com/token",
+                scopes: "https://www.googleapis.com/auth/generative-language.retriever openid email",
+                customAPIBaseURL: ""
+            )
+        case .claude:
+            return OAuthProviderSettings(
+                clientId: "",
+                clientSecret: "",
+                authorizeURL: "https://console.anthropic.com/oauth/authorize",
+                tokenURL: "https://console.anthropic.com/v1/oauth/token",
+                scopes: "org:create_api_key user:profile user:inference",
+                customAPIBaseURL: "https://api.anthropic.com"
+            )
+        case .openai:
+            return OAuthProviderSettings(
+                clientId: "",
+                clientSecret: "",
+                authorizeURL: "https://auth.openai.com/oauth/authorize",
+                tokenURL: "https://auth.openai.com/oauth/token",
+                scopes: "openid profile email offline_access model.request",
+                customAPIBaseURL: "https://api.openai.com"
+            )
+        case .openrouter:
+            return OAuthProviderSettings(
+                clientId: "quillpress-macos",
+                clientSecret: "",
+                authorizeURL: "https://openrouter.ai/auth",
+                tokenURL: "https://openrouter.ai/api/v1/auth/keys",
+                scopes: "",
+                customAPIBaseURL: "https://openrouter.ai/api"
+            )
+        case .ollama:
+            return OAuthProviderSettings(clientId: "", clientSecret: "", authorizeURL: "", tokenURL: "", scopes: "", customAPIBaseURL: "http://localhost:11434")
+        }
+    }
+}
+
+public enum AIProvider: String, Codable, CaseIterable, Identifiable, Sendable {
+    case gemini = "Google Gemini"
+    case claude = "Anthropic Claude"
+    case openai = "OpenAI"
+    case openrouter = "OpenRouter (1-Click OAuth)"
+    case ollama = "Ollama (Local)"
+
+    public var id: String { rawValue }
+    public var defaultModel: String { suggestedModels.first ?? "" }
+
+    public var suggestedModels: [String] {
+        switch self {
+        case .gemini:
+            return ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+        case .claude:
+            return ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5", "claude-sonnet-4-5"]
+        case .openai:
+            return ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"]
+        case .openrouter:
+            return ["anthropic/claude-sonnet-5-5", "google/gemini-4-neon", "openai/gpt-6.2-sol", "anthropic/claude-opus-5-5"]
+        case .ollama:
+            return ["llama3.3", "qwen3:14b", "mistral-small3.1"]
+        }
+    }
+
+    public var apiKeyKeychainAccount: String { "quillpress.ai.apikey.\(rawValue)" }
+    public var oauthAccessTokenAccount: String { "quillpress.ai.oauth.access.\(rawValue)" }
+    public var oauthRefreshTokenAccount: String { "quillpress.ai.oauth.refresh.\(rawValue)" }
+    public var supportsOAuth: Bool { self != .ollama }
+
+    public var oauthHelperText: String {
+        switch self {
+        case .openrouter:
+            return "Zero-config 1-click OAuth PKCE — sign in via browser to access Claude, Gemini, and OpenAI models with no manual Client ID."
+        case .gemini:
+            return "Sign in with Google OAuth 2.0 PKCE (Google Cloud Desktop Client ID) or paste a Google AI Studio API key."
+        case .claude:
+            return "Connect via Anthropic API key, an OAuth-enabled proxy, or use OpenRouter for instant 1-click browser login."
+        case .openai:
+            return "Connect via OpenAI API key, OAuth PKCE (custom/org client), or OpenRouter 1-click browser login."
+        case .ollama:
+            return "Runs 100% locally on your Mac — no API key or cloud sign-in required."
+        }
+    }
+}
+
+public struct WPSiteConfig: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID = UUID()
+    public var name: String
+    public var baseURL: String
+    public var username: String
+    public var authorDisplayName: String = ""
+    public var authorRole: String = ""
+    public var iconURL: String? = nil
+    public var supportsDirectLogin: Bool = false
+
+    public init(id: UUID = UUID(), name: String, baseURL: String, username: String, authorDisplayName: String = "", authorRole: String = "", iconURL: String? = nil, supportsDirectLogin: Bool = false) {
+        self.id = id
+        self.name = name
+        self.baseURL = baseURL
+        self.username = username
+        self.authorDisplayName = authorDisplayName
+        self.authorRole = authorRole
+        self.iconURL = iconURL
+        self.supportsDirectLogin = supportsDirectLogin
+    }
+
+    public var normalizedBaseURL: String {
+        var cleaned = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleaned.lowercased().hasPrefix("http://") && !cleaned.lowercased().hasPrefix("https://") {
+            cleaned = "https://\(cleaned)"
+        }
+        while cleaned.hasSuffix("/") { cleaned.removeLast() }
+        return cleaned
+    }
+
+    public var hostLabel: String {
+        URL(string: normalizedBaseURL)?.host ?? normalizedBaseURL
+    }
+
+    public var keychainId: String { "quillpress.wp.pass.\(id.uuidString)" }
+}
+
+public struct WPCategory: Identifiable, Codable, Hashable, Sendable {
+    public let id: Int
+    public let name: String
+    public let slug: String
+    public let count: Int
+}
+
+public struct RSSFeedSource: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID = UUID()
+    public var name: String
+    public var url: String
+    public var categoryHint: String
+    public var enabled: Bool = true
+
+    public init(id: UUID = UUID(), name: String, url: String, categoryHint: String, enabled: Bool = true) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.categoryHint = categoryHint
+        self.enabled = enabled
+    }
+
+    public static let universalStarterFeeds: [RSSFeedSource] = [
+        RSSFeedSource(name: "TechCrunch", url: "https://techcrunch.com/feed/", categoryHint: "Technology"),
+        RSSFeedSource(name: "The Verge", url: "https://www.theverge.com/rss/index.xml", categoryHint: "Technology"),
+        RSSFeedSource(name: "Hacker News Best", url: "https://hnrss.org/frontpage?points=120", categoryHint: "Tech & Startups"),
+        RSSFeedSource(name: "Ars Technica", url: "https://feeds.arstechnica.com/arstechnica/index", categoryHint: "Technology")
+    ]
+}
+
+public enum WireItemState: String, Codable, Sendable {
+    case fresh, drafted, rejected
+}
+
+public struct NewsWireItem: Identifiable, Codable, Equatable, Sendable {
+    public var id: String { link }
+    public var title: String
+    public var link: String
+    public var summary: String
+    public var feedName: String
+    public var defaultCategory: String
+    public var publishedAt: Date?
+    public var state: WireItemState = .fresh
+
+    public init(title: String, link: String, summary: String, feedName: String, defaultCategory: String, publishedAt: Date?, state: WireItemState = .fresh) {
+        self.title = title
+        self.link = link
+        self.summary = summary
+        self.feedName = feedName
+        self.defaultCategory = defaultCategory
+        self.publishedAt = publishedAt
+        self.state = state
+    }
+}
+
+public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID = UUID()
+    public var siteId: UUID? = nil
+    public var remoteWPId: Int? = nil
+    public var title: String
+    public var slug: String
+    public var excerpt: String
+    public var htmlBody: String
+    public var keyTakeaways: String
+    public var spotlightFact: String
+    public var metaDescription: String
+    public var categoryIds: [Int]
+    public var featuredImageLocalPath: String?
+    public var featuredImageAlt: String
+    public var featuredMediaId: Int?
+    public var remoteFeaturedImageURL: String?
+    public var status: DraftStatus
+    public var scheduledDate: Date?
+    public var publishedURL: String?
+    public var sourceURL: String
+    public var sourceName: String
+    public var aiProviderUsed: String?
+    public var createdAt: Date = Date()
+    public var updatedAt: Date = Date()
+
+    public var plainText: String { EditorialHTMLConverter.stripHTML(htmlBody) }
+
+    public var wordCount: Int {
+        plainText.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+    }
+
+    public var readingMinutes: Int {
+        max(1, Int(ceil(Double(wordCount) / 220.0)))
+    }
+
+    public var headingCount: Int {
+        let lower = htmlBody.lowercased()
+        return (lower.components(separatedBy: "<h2").count - 1) + (lower.components(separatedBy: "<h3").count - 1)
+    }
+
+    public var longDashCount: Int {
+        let combined = "\(title) \(excerpt) \(plainText) \(keyTakeaways) \(spotlightFact) \(metaDescription)"
+        var count = 0
+        for scalar in combined.unicodeScalars where scalar == "\u{2014}" || scalar == "\u{2013}" { count += 1 }
+        return count
+    }
+
+    public var isBlankStarter: Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && wordCount < 3
+    }
+
+    public var readinessScore: Int {
+        var score = 0
+        let tLen = title.trimmingCharacters(in: .whitespacesAndNewlines).count
+        if tLen >= 25 && tLen <= 95 { score += 20 } else if tLen > 5 { score += 10 }
+        if wordCount >= 300 { score += 20 } else if wordCount >= 100 { score += 10 }
+        if headingCount >= 2 { score += 15 } else if headingCount == 1 { score += 8 }
+        let mLen = metaDescription.trimmingCharacters(in: .whitespacesAndNewlines).count
+        if mLen >= 90 && mLen <= 165 { score += 15 } else if mLen > 20 { score += 8 }
+        if featuredImageLocalPath != nil || featuredMediaId != nil || remoteFeaturedImageURL != nil { score += 15 }
+        if longDashCount == 0 { score += 15 }
+        return min(100, score)
+    }
+
+    public static func empty(siteId: UUID? = nil) -> ArticleDraft {
+        ArticleDraft(
+            siteId: siteId,
+            title: "",
+            slug: "",
+            excerpt: "",
+            htmlBody: "<p></p>",
+            keyTakeaways: "",
+            spotlightFact: "",
+            metaDescription: "",
+            categoryIds: [],
+            featuredImageLocalPath: nil,
+            featuredImageAlt: "",
+            featuredMediaId: nil,
+            remoteFeaturedImageURL: nil,
+            status: .localDraft,
+            scheduledDate: nil,
+            publishedURL: nil,
+            sourceURL: "",
+            sourceName: "",
+            aiProviderUsed: nil
+        )
+    }
+}
+
+public struct AIGeneratedArticle: Codable, Sendable {
+    public let headline: String
+    public let slug: String
+    public let excerpt: String
+    public let htmlBody: String
+    public let keyTakeaways: [String]
+    public let spotlightFact: String
+    public let metaDescription: String
+    public let suggestedCategory: String
+    public let imageAltText: String
+
+    enum CodingKeys: String, CodingKey {
+        case headline, title, slug, excerpt, summary, dek
+        case htmlBody = "html_body"
+        case markdownBody = "markdown_body"
+        case body, content
+        case keyTakeaways = "key_takeaways"
+        case spotlightFact = "spotlight_fact"
+        case metaDescription = "meta_description"
+        case suggestedCategory = "suggested_category"
+        case imageAltText = "image_alt_text"
+    }
+
+    public init(headline: String, slug: String, excerpt: String, htmlBody: String, keyTakeaways: [String], spotlightFact: String, metaDescription: String, suggestedCategory: String, imageAltText: String) {
+        self.headline = headline
+        self.slug = slug
+        self.excerpt = excerpt
+        self.htmlBody = htmlBody
+        self.keyTakeaways = keyTakeaways
+        self.spotlightFact = spotlightFact
+        self.metaDescription = metaDescription
+        self.suggestedCategory = suggestedCategory
+        self.imageAltText = imageAltText
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let h = (try? c.decode(String.self, forKey: .headline)) ?? (try? c.decode(String.self, forKey: .title)) ?? "Untitled Story"
+        self.headline = h
+        self.slug = (try? c.decode(String.self, forKey: .slug)) ?? EditorialHTMLConverter.slugify(h)
+        self.excerpt = (try? c.decode(String.self, forKey: .excerpt)) ?? (try? c.decode(String.self, forKey: .dek)) ?? (try? c.decode(String.self, forKey: .summary)) ?? ""
+
+        if let html = try? c.decode(String.self, forKey: .htmlBody), !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.htmlBody = html
+        } else {
+            let md = (try? c.decode(String.self, forKey: .markdownBody)) ?? (try? c.decode(String.self, forKey: .body)) ?? (try? c.decode(String.self, forKey: .content)) ?? ""
+            self.htmlBody = EditorialHTMLConverter.markdownToCleanHTML(md)
+        }
+
+        if let arr = try? c.decode([String].self, forKey: .keyTakeaways) {
+            self.keyTakeaways = arr
+        } else if let str = try? c.decode(String.self, forKey: .keyTakeaways) {
+            self.keyTakeaways = str.split(separator: "\n").map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "•-* ")) }.filter { !$0.isEmpty }
+        } else {
+            self.keyTakeaways = []
+        }
+
+        self.spotlightFact = (try? c.decode(String.self, forKey: .spotlightFact)) ?? ""
+        self.metaDescription = (try? c.decode(String.self, forKey: .metaDescription)) ?? String(self.excerpt.prefix(155))
+        self.suggestedCategory = (try? c.decode(String.self, forKey: .suggestedCategory)) ?? ""
+        self.imageAltText = (try? c.decode(String.self, forKey: .imageAltText)) ?? h
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(headline, forKey: .headline)
+        try c.encode(slug, forKey: .slug)
+        try c.encode(excerpt, forKey: .excerpt)
+        try c.encode(htmlBody, forKey: .htmlBody)
+        try c.encode(keyTakeaways, forKey: .keyTakeaways)
+        try c.encode(spotlightFact, forKey: .spotlightFact)
+        try c.encode(metaDescription, forKey: .metaDescription)
+        try c.encode(suggestedCategory, forKey: .suggestedCategory)
+        try c.encode(imageAltText, forKey: .imageAltText)
+    }
+}
+
+public struct ExtractedWebArticle: Sendable {
+    public let url: String
+    public let title: String
+    public let text: String
+    public let ogImageURL: String?
+
+    public init(url: String, title: String, text: String, ogImageURL: String?) {
+        self.url = url
+        self.title = title
+        self.text = text
+        self.ogImageURL = ogImageURL
+    }
+}
+
+struct PersistedStudioState: Codable {
+    var sites: [WPSiteConfig]
+    var activeSiteId: UUID?
+    var categoriesBySite: [String: [WPCategory]]
+    var rssFeeds: [RSSFeedSource]
+    var drafts: [ArticleDraft]
+    var rejectedURLs: [String]
+    var selectedProvider: AIProvider
+    var selectedModel: String
+    var authModesByProvider: [String: AIAuthMode]
+    var oauthSettingsByProvider: [String: OAuthProviderSettings]
+    var cachedModelsByProvider: [String: [String]]
+    var ollamaBaseURL: String
+    var useWebGrounding: Bool
+    var houseStylePrompt: String
+    var studioTheme: StudioTheme
+}
