@@ -122,11 +122,39 @@ public enum UpdateService {
         return try await streamInstallerToDownloads(from: targetURL, preferredFilename: filename)
     }
 
+    /// Extracts a clean Dodo license key even if the user accidentally copied extra email lines, spaces, or invisible Unicode chars.
+    public static func sanitizeLicenseKey(_ raw: String) -> String {
+        let stripped = raw
+            .replacingOccurrences(of: "\u{200B}", with: "")
+            .replacingOccurrences(of: "\u{200C}", with: "")
+            .replacingOccurrences(of: "\u{200D}", with: "")
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Prefer an exact UUID license key if present anywhere in pasted email text
+        if let regex = try? NSRegularExpression(pattern: #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"#),
+           let match = regex.firstMatch(in: stripped, range: NSRange(stripped.startIndex..<stripped.endIndex, in: stripped)),
+           let range = Range(match.range, in: stripped) {
+            return String(stripped[range])
+        }
+
+        // Otherwise take the first non-empty token/line (handles custom key formats cleanly)
+        if let firstLine = stripped.components(separatedBy: .newlines).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            let token = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let firstWord = token.split(whereSeparator: \.isWhitespace).first {
+                return String(firstWord)
+            }
+            return token
+        }
+        return stripped
+    }
+
     /// One-click Community Core → QuillPress Pro license handoff.
     /// Validates the Dodo Payments license key via `wpoid.com/api/download-pro`, saves the key into shared Keychain,
     /// downloads `QuillPress-Pro.dmg` to `~/Downloads/`, and opens the DMG installer automatically.
     public static func validateLicenseAndDownloadProDMG(licenseKey rawKey: String) async throws -> URL {
-        let cleaned = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = sanitizeLicenseKey(rawKey)
         guard !cleaned.isEmpty else {
             throw UpdateServiceError.unauthorizedDownload("Please paste your Dodo Payments license key first.")
         }

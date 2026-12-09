@@ -401,7 +401,9 @@ struct ProUpgradeSheetView: View {
         defer { isDownloading = false }
 
         do {
-            let dmgURL = try await UpdateService.validateLicenseAndDownloadProDMG(licenseKey: licenseKeyInput)
+            let cleanKey = UpdateService.sanitizeLicenseKey(licenseKeyInput)
+            licenseKeyInput = cleanKey
+            let dmgURL = try await UpdateService.validateLicenseAndDownloadProDMG(licenseKey: cleanKey)
             feedbackIsError = false
             feedbackMessage = "Verified! Opened \(dmgURL.lastPathComponent) — drag QuillPress Pro.app into Applications. Your blogs & drafts are already waiting."
             state.showToast("Opened QuillPress Pro installer")
@@ -522,7 +524,9 @@ struct CoreProUpgradeTabView: View {
         defer { isDownloading = false }
 
         do {
-            let dmgURL = try await UpdateService.validateLicenseAndDownloadProDMG(licenseKey: licenseKeyInput)
+            let cleanKey = UpdateService.sanitizeLicenseKey(licenseKeyInput)
+            licenseKeyInput = cleanKey
+            let dmgURL = try await UpdateService.validateLicenseAndDownloadProDMG(licenseKey: cleanKey)
             feedbackIsError = false
             feedbackMessage = "License verified! Opened \(dmgURL.lastPathComponent) — drag QuillPress Pro.app into Applications."
             state.showToast("Opened QuillPress Pro installer")
