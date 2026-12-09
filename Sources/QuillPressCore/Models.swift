@@ -286,16 +286,156 @@ public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
     }
 
     public var readinessScore: Int {
-        var score = 0
-        let tLen = title.trimmingCharacters(in: .whitespacesAndNewlines).count
-        if tLen >= 25 && tLen <= 95 { score += 20 } else if tLen > 5 { score += 10 }
-        if wordCount >= 300 { score += 20 } else if wordCount >= 100 { score += 10 }
-        if headingCount >= 2 { score += 15 } else if headingCount == 1 { score += 8 }
-        let mLen = metaDescription.trimmingCharacters(in: .whitespacesAndNewlines).count
-        if mLen >= 90 && mLen <= 165 { score += 15 } else if mLen > 20 { score += 8 }
-        if featuredImageLocalPath != nil || featuredMediaId != nil || remoteFeaturedImageURL != nil { score += 15 }
-        if longDashCount == 0 { score += 15 }
-        return min(100, score)
+        discoveryAudit.overallScore
+    }
+
+    public var discoveryAudit: DiscoveryAuditReport {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleLen = trimmedTitle.count
+        let cleanSlug = (slug.isEmpty ? EditorialHTMLConverter.slugify(title) : slug)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let metaLen = metaDescription.trimmingCharacters(in: .whitespacesAndNewlines).count
+        let excerptLen = excerpt.trimmingCharacters(in: .whitespacesAndNewlines).count
+        let hasCoverImage = featuredImageLocalPath != nil || featuredMediaId != nil || remoteFeaturedImageURL != nil
+        let hasCoverAlt = !featuredImageAlt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        let takeawayLines = keyTakeaways
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let lowerHTML = htmlBody.lowercased()
+        let hasBodyList = lowerHTML.contains("<ul") || lowerHTML.contains("<ol")
+
+        // Paragraph scannability check
+        let rawParagraphs = plainText
+            .components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let avgWordsPerParagraph: Int = {
+            guard !rawParagraphs.isEmpty else { return 0 }
+            return wordCount / max(1, rawParagraphs.count)
+        }()
+        let scannableParagraphs = rawParagraphs.count >= 3 && avgWordsPerParagraph <= 95
+
+        // GEO: Concrete data/stats density (numbers, %, currencies, years, or Spotlight Fact)
+        let hasSpotlight = spotlightFact.trimmingCharacters(in: .whitespacesAndNewlines).count >= 18
+        let statMatches: Int = {
+            guard let regex = try? NSRegularExpression(pattern: #"(?:\b\d{4}\b|\b\d+(?:\.\d+)?%|\$[\d,]+|₹[\d,]+|\b\d+(?:\.\d+)?\s*(?:million|billion|crore|lakh|thousand|users|days|months|years|x)\b)"#, options: [.caseInsensitive]) else {
+                return 0
+            }
+            let range = NSRange(plainText.startIndex..<plainText.endIndex, in: plainText)
+            return regex.numberOfMatches(in: plainText, range: range)
+        }()
+        let hasDataDensity = hasSpotlight || statMatches >= 2
+
+        // GEO: Source attribution / citations
+        let hasOutboundLink = lowerHTML.contains("<a ") && lowerHTML.contains("href=")
+        let lowerPlain = plainText.lowercased()
+        let attributionSignals = ["according to", "announced", "reported", "confirmed", "said ", "stated", "study", "report ", "data from", "statement"]
+        let hasAttributionText = attributionSignals.contains(where: { lowerPlain.contains($0) })
+        let hasCitation = !sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasOutboundLink || hasAttributionText
+
+        let seoChecks: [DiscoveryCheckItem] = [
+            DiscoveryCheckItem(
+                id: "seo.headline",
+                pillar: .seo,
+                label: "Headline length (\(titleLen) chars)",
+                hint: "Aim for 40–80 chars for clean Google SERP display.",
+                passed: titleLen >= 30 && titleLen <= 90
+            ),
+            DiscoveryCheckItem(
+                id: "seo.meta",
+                pillar: .seo,
+                label: "Meta description (\(metaLen)/155 chars)",
+                hint: "Write 115–160 chars so Google doesn't truncate or rewrite it.",
+                passed: metaLen >= 115 && metaLen <= 165
+            ),
+            DiscoveryCheckItem(
+                id: "seo.headings",
+                pillar: .seo,
+                label: "Semantic H2/H3 structure (\(headingCount) headings)",
+                hint: "Add at least 2 H2/H3 subheadings to break up the story.",
+                passed: headingCount >= 2
+            ),
+            DiscoveryCheckItem(
+                id: "seo.slug",
+                pillar: .seo,
+                label: "Clean URL slug (\(cleanSlug.count) chars)",
+                hint: "Keep URL slug concise (under 75 chars).",
+                passed: !cleanSlug.isEmpty && cleanSlug.count <= 75
+            ),
+            DiscoveryCheckItem(
+                id: "seo.cover",
+                pillar: .seo,
+                label: hasCoverImage && !hasCoverAlt ? "Cover image attached (add alt text)" : "Cover image & alt text",
+                hint: hasCoverImage ? "Add descriptive alt text in Editorial Callouts or cover box." : "Attach a cover image for Google Discover & social cards.",
+                passed: hasCoverImage && (hasCoverAlt || featuredMediaId != nil)
+            )
+        ]
+
+        let aeoChecks: [DiscoveryCheckItem] = [
+            DiscoveryCheckItem(
+                id: "aeo.lead",
+                pillar: .aeo,
+                label: "Direct-answer lead / subtitle (\(excerptLen) chars)",
+                hint: "Add a crisp 1–2 sentence subtitle summarizing the core answer up front.",
+                passed: excerptLen >= 40 && excerptLen <= 280
+            ),
+            DiscoveryCheckItem(
+                id: "aeo.takeaways",
+                pillar: .aeo,
+                label: "Key Takeaways / bullet summary",
+                hint: "Add 2+ Key Takeaways in Editorial Callouts or a bulleted summary list.",
+                passed: takeawayLines.count >= 2 || hasBodyList
+            ),
+            DiscoveryCheckItem(
+                id: "aeo.scannable",
+                pillar: .aeo,
+                label: "Scannable answer blocks (avg \(avgWordsPerParagraph)w/para)",
+                hint: "Use 3+ concise paragraphs (under 95 words each) for Featured Snippets.",
+                passed: scannableParagraphs
+            ),
+            DiscoveryCheckItem(
+                id: "aeo.voice",
+                pillar: .aeo,
+                label: "Human voice (zero AI long dashes)",
+                hint: "Remove em-dashes and en-dashes for crisp, natural editorial tone.",
+                passed: longDashCount == 0
+            )
+        ]
+
+        let geoChecks: [DiscoveryCheckItem] = [
+            DiscoveryCheckItem(
+                id: "geo.data",
+                pillar: .geo,
+                label: hasSpotlight ? "Facts, stats & Spotlight stat" : "Concrete data & figures (\(statMatches) found)",
+                hint: "Include verifiable stats, dates, or a Spotlight Fact that AI engines cite.",
+                passed: hasDataDensity
+            ),
+            DiscoveryCheckItem(
+                id: "geo.citations",
+                pillar: .geo,
+                label: "Source attribution & citations",
+                hint: "Cite named sources, add an outbound link, or reference the source URL.",
+                passed: hasCitation
+            ),
+            DiscoveryCheckItem(
+                id: "geo.depth",
+                pillar: .geo,
+                label: "Substantive editorial depth (\(wordCount) words)",
+                hint: "Aim for 400+ words of original context for generative search authority.",
+                passed: wordCount >= 400
+            ),
+            DiscoveryCheckItem(
+                id: "geo.category",
+                pillar: .geo,
+                label: "Topic / Beat category assigned",
+                hint: "Select at least 1 WordPress category to signal topical authority.",
+                passed: !categoryIds.isEmpty
+            )
+        ]
+
+        return DiscoveryAuditReport(seo: seoChecks, aeo: aeoChecks, geo: geoChecks)
     }
 
     public static func empty(siteId: UUID? = nil) -> ArticleDraft {
@@ -320,6 +460,63 @@ public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
             sourceName: "",
             aiProviderUsed: nil
         )
+    }
+}
+
+public enum DiscoveryPillar: String, CaseIterable, Identifiable, Sendable {
+    case seo = "SEO"
+    case aeo = "AEO"
+    case geo = "GEO"
+
+    public var id: String { rawValue }
+
+    public var subtitle: String {
+        switch self {
+        case .seo: return "Search Ranking & SERP"
+        case .aeo: return "Answer Engines & AI Overviews"
+        case .geo: return "Generative Search Citations"
+        }
+    }
+}
+
+public struct DiscoveryCheckItem: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let pillar: DiscoveryPillar
+    public let label: String
+    public let hint: String
+    public let passed: Bool
+}
+
+public struct DiscoveryAuditReport: Sendable, Equatable {
+    public let seo: [DiscoveryCheckItem]
+    public let aeo: [DiscoveryCheckItem]
+    public let geo: [DiscoveryCheckItem]
+
+    public var allChecks: [DiscoveryCheckItem] { seo + aeo + geo }
+    public var passedCount: Int { allChecks.filter(\.passed).count }
+    public var totalCount: Int { allChecks.count }
+
+    public var seoScore: Int { percent(of: seo) }
+    public var aeoScore: Int { percent(of: aeo) }
+    public var geoScore: Int { percent(of: geo) }
+
+    public var overallScore: Int {
+        percent(of: allChecks)
+    }
+
+    public func checks(for pillar: DiscoveryPillar?) -> [DiscoveryCheckItem] {
+        guard let pillar else { return allChecks }
+        switch pillar {
+        case .seo: return seo
+        case .aeo: return aeo
+        case .geo: return geo
+        }
+    }
+
+    private func percent(of items: [DiscoveryCheckItem]) -> Int {
+        guard !items.isEmpty else { return 0 }
+        let passed = items.filter(\.passed).count
+        return Int((Double(passed) / Double(items.count) * 100.0).rounded())
     }
 }
 

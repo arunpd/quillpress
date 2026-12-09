@@ -21,6 +21,8 @@ struct PublishSheetView: View {
     @State private var mode: PublishMode = .publishNow
     @State private var scheduledDate = Date().addingTimeInterval(3600)
     @State private var showEditorialExtras = false
+    @State private var selectedAuditFilter: DiscoveryPillar? = nil
+    @State private var showFullChecklist = true
     @FocusState private var focusedField: FocusTarget?
 
     private var palette: EditorialPalette { state.palette }
@@ -312,24 +314,129 @@ struct PublishSheetView: View {
     }
 
     private var readinessCard: some View {
-        HStack(spacing: 16) {
-            ReadinessRing(score: draft.readinessScore, palette: palette, size: 50)
-            VStack(alignment: .leading, spacing: 7) {
-                Text("Editorial & Human-Voice Readiness")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(palette.inkPrimary)
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
-                    alignment: .leading,
-                    spacing: 5
-                ) {
-                    checkPill("Human voice", ok: draft.longDashCount == 0)
-                    checkPill("\(draft.wordCount) words", ok: draft.wordCount >= 300)
-                    checkPill("\(draft.headingCount) headings", ok: draft.headingCount >= 2)
-                    checkPill("Cover image", ok: draft.featuredImageLocalPath != nil || draft.remoteFeaturedImageURL != nil || draft.featuredMediaId != nil)
+        let audit = draft.discoveryAudit
+        let visibleChecks = audit.checks(for: selectedAuditFilter)
+        let missingCount = audit.totalCount - audit.passedCount
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                ReadinessRing(score: audit.overallScore, palette: palette, size: 50)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text("SEO · AEO · GEO Readiness")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(palette.inkPrimary)
+                        Spacer()
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                showFullChecklist.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("\(audit.passedCount)/\(audit.totalCount)")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                Image(systemName: showFullChecklist ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .foregroundStyle(palette.inkSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(palette.elevatedBg)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // Pillar Score Filter Pills (All · SEO · AEO · GEO)
+                    HStack(spacing: 6) {
+                        pillarFilterChip(title: "All", score: nil, isSelected: selectedAuditFilter == nil) {
+                            selectedAuditFilter = nil
+                            showFullChecklist = true
+                        }
+                        pillarFilterChip(title: "SEO", score: audit.seoScore, isSelected: selectedAuditFilter == .seo) {
+                            selectedAuditFilter = (selectedAuditFilter == .seo) ? nil : .seo
+                            showFullChecklist = true
+                        }
+                        pillarFilterChip(title: "AEO", score: audit.aeoScore, isSelected: selectedAuditFilter == .aeo) {
+                            selectedAuditFilter = (selectedAuditFilter == .aeo) ? nil : .aeo
+                            showFullChecklist = true
+                        }
+                        pillarFilterChip(title: "GEO", score: audit.geoScore, isSelected: selectedAuditFilter == .geo) {
+                            selectedAuditFilter = (selectedAuditFilter == .geo) ? nil : .geo
+                            showFullChecklist = true
+                        }
+                    }
                 }
             }
-            Spacer(minLength: 0)
+
+            if showFullChecklist {
+                Rectangle().fill(palette.hairline.opacity(0.8)).frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(visibleChecks) { item in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: item.passed ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(item.passed ? palette.sage : palette.amber)
+                                .padding(.top, 1.5)
+
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                HStack(spacing: 6) {
+                                    Text(item.pillar.rawValue)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .tracking(0.5)
+                                        .foregroundStyle(item.passed ? palette.inkMuted : palette.accent)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(item.passed ? palette.elevatedBg : palette.accentSoft)
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    Text(item.label)
+                                        .font(.system(size: 12, weight: item.passed ? .medium : .semibold))
+                                        .foregroundStyle(item.passed ? palette.inkSecondary : palette.inkPrimary)
+                                }
+                                if !item.passed {
+                                    Text(item.hint)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(palette.inkMuted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+
+                if missingCount > 0 {
+                    HStack(spacing: 8) {
+                        Text("\(missingCount) item\(missingCount == 1 ? "" : "s") can be improved before publishing")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.inkMuted)
+                        Spacer()
+                        Button {
+                            Task {
+                                await state.runWholeDraftAIAssist(
+                                    instruction: "Optimize for SEO, AEO, and GEO without altering the core reporting: craft a crisp 135-155 char meta description, 3 sharp factual key takeaways, a 1-sentence spotlight stat with concrete data, clean URL slug, descriptive image alt text, and ensure zero em-dashes."
+                                )
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("Auto-Fix SEO/AEO/GEO")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(palette.accentSoft)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.isBusy)
+                    }
+                    .padding(.top, 2)
+                }
+            }
         }
         .padding(14)
         .background(palette.cardBg)
@@ -337,17 +444,30 @@ struct PublishSheetView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 1))
     }
 
-    private func checkPill(_ text: String, ok: Bool) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
-                .font(.system(size: 11))
-                .foregroundStyle(ok ? palette.sage : palette.inkMuted)
-            Text(text)
-                .font(.system(size: 11.5))
-                .foregroundStyle(palette.inkSecondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+    private func pillarScoreColor(_ score: Int) -> Color {
+        if score >= 80 { return palette.sage }
+        if score >= 50 { return palette.amber }
+        return palette.accent
+    }
+
+    private func pillarFilterChip(title: String, score: Int?, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: .bold))
+                if let score {
+                    Text("\(score)%")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(isSelected ? .white.opacity(0.95) : pillarScoreColor(score))
+                }
+            }
+            .foregroundStyle(isSelected ? .white : palette.inkPrimary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(isSelected ? palette.accentFill : palette.elevatedBg)
+            .clipShape(Capsule())
         }
+        .buttonStyle(.plain)
     }
 
     private var corePublishSummaryCard: some View {

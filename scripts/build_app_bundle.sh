@@ -160,7 +160,20 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << EOF
 </plist>
 EOF
 
-codesign --force --deep --sign - "$BUNDLE_DIR" 2>/dev/null || true
+# Code Signing (Auto-detect Apple Developer ID Application cert; fallback to ad-hoc if none installed)
+SIGN_IDENTITY="${DEVELOPER_ID_APP:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ { print $2; exit }' || true)"
+fi
+
+if [ -n "$SIGN_IDENTITY" ]; then
+  echo "Signing ${BUNDLE_FILENAME} with Hardened Runtime (${SIGN_IDENTITY})..."
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$BUNDLE_DIR"
+  codesign --verify --deep --strict --verbose=1 "$BUNDLE_DIR"
+else
+  echo "No Developer ID Application certificate found in Keychain — using ad-hoc dev signing."
+  codesign --force --deep --sign - "$BUNDLE_DIR" 2>/dev/null || true
+fi
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$BUNDLE_DIR" 2>/dev/null || true
 
 DMG_STAGE="$DIST_DIR/dmg_stage_${EDITION}"
@@ -171,5 +184,22 @@ cp -R "$BUNDLE_DIR" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create -volname "${VOL_NAME}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
 rm -rf "$DMG_STAGE"
+
+if [ -n "$SIGN_IDENTITY" ]; then
+  echo "Signing installer ${DMG_FILENAME}..."
+  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+
+  NOTARY_PROFILE="${NOTARY_PROFILE:-QuillPressNotary}"
+  if [ "${SKIP_NOTARIZE:-0}" != "1" ] && xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    echo "Submitting ${DMG_FILENAME} to Apple Notary Service (profile=${NOTARY_PROFILE})..."
+    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+    echo "Stapling notarization ticket to ${DMG_FILENAME}..."
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
+    echo "NOTARIZED & STAPLED: $DMG_PATH"
+  else
+    echo "Signed with Developer ID (notarization skipped — run ./scripts/setup_notary_profile.sh to enable automatic Apple notarization)."
+  fi
+fi
 
 echo "SUCCESS [${EDITION}]: Built $BUNDLE_DIR and installer $DMG_PATH"
