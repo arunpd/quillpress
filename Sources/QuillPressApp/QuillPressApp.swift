@@ -33,6 +33,8 @@ struct QuillPressCommunityApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1320, height: 840)
         .commands {
+            TextEditingCommands()
+
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
                     Task { await state.checkForUpdates(silent: false) }

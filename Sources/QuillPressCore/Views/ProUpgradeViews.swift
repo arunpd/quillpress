@@ -350,6 +350,18 @@ struct ProUpgradeSheetView: View {
                                 .disabled(isDownloading)
 
                             Button {
+                                if let clip = NSPasteboard.general.string(forType: .string) {
+                                    licenseKeyInput = UpdateService.sanitizeLicenseKey(clip)
+                                    feedbackMessage = nil
+                                }
+                            } label: {
+                                Label("Paste", systemImage: "doc.on.clipboard")
+                            }
+                            .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
+                            .disabled(isDownloading)
+                            .help("Paste license key directly from clipboard")
+
+                            Button {
                                 Task { await verifyAndDownloadPro() }
                             } label: {
                                 if isDownloading {
@@ -390,7 +402,7 @@ struct ProUpgradeSheetView: View {
             }
             .background(palette.canvasBg)
         }
-        .frame(width: 560, height: 470)
+        .frame(width: 600, height: 470)
         .preferredColorScheme(state.studioTheme.colorScheme)
     }
 
@@ -456,7 +468,7 @@ struct CoreProUpgradeTabView: View {
                         .font(.system(size: 10.5, weight: .bold))
                         .tracking(0.7)
                         .foregroundStyle(palette.inkMuted)
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         TextField("Paste license key to download QuillPress Pro", text: $licenseKeyInput)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5, design: .monospaced))
@@ -466,6 +478,19 @@ struct CoreProUpgradeTabView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                             .disabled(isDownloading)
+
+                        Button {
+                            if let clip = NSPasteboard.general.string(forType: .string) {
+                                licenseKeyInput = UpdateService.sanitizeLicenseKey(clip)
+                                feedbackMessage = nil
+                            }
+                        } label: {
+                            Label("Paste", systemImage: "doc.on.clipboard")
+                        }
+                        .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
+                        .disabled(isDownloading)
+                        .help("Paste license key directly from clipboard")
+
                         Button {
                             Task { await downloadPro() }
                         } label: {
