@@ -10,18 +10,34 @@ struct InlineAIRewriteAction: Equatable {
     let accept: Bool
 }
 
+struct EditorBlockInsertAction: Equatable {
+    let token: UUID
+    let blockType: String
+    let customHTML: String?
+    let insertAtTop: Bool
+
+    init(token: UUID = UUID(), blockType: String, customHTML: String? = nil, insertAtTop: Bool = false) {
+        self.token = token
+        self.blockType = blockType
+        self.customHTML = customHTML
+        self.insertAtTop = insertAtTop
+    }
+}
+
 /// True Visual WYSIWYG Editorial Canvas (Craft / Ghost / Medium style)
-/// Supports floating selection toolbar with inline link editor, `/` slash menu,
-/// drag-and-drop & removable inline images, native SwiftUI AI rewrite diff bar bridge,
+/// Supports floating selection toolbar with inline link editor, `/` slash menu + 1-click editorial blocks,
+/// live WordPress blog theme mirroring, drag-and-drop & removable inline images, native SwiftUI AI rewrite diff bar bridge,
 /// live theme switching, and unified document height.
 struct RichEditorWebView: NSViewRepresentable {
     let draftId: UUID
     let revision: Int
     @Binding var html: String
     let theme: StudioTheme
+    let blogTheme: BlogThemeProfile?
     let enableInlineAICopilot: Bool
     @Binding var measuredHeight: CGFloat
     let pendingAIAction: InlineAIRewriteAction?
+    let pendingBlockInsert: EditorBlockInsertAction?
     let onContentChanged: (_ targetDraftId: UUID, _ newHTML: String) -> Void
     let onAIRewriteRequested: (_ reqId: String, _ draftId: UUID, _ selectedText: String, _ instruction: String) -> Void
 
@@ -46,9 +62,10 @@ struct RichEditorWebView: NSViewRepresentable {
         context.coordinator.loadedDraftId = draftId
         context.coordinator.loadedRevision = revision
         context.coordinator.loadedTheme = theme
+        context.coordinator.loadedBlogTheme = blogTheme
 
         webView.loadHTMLString(
-            Self.buildEditorShellHTML(theme: theme, enableInlineAICopilot: enableInlineAICopilot),
+            Self.buildEditorShellHTML(theme: theme, blogTheme: blogTheme, enableInlineAICopilot: enableInlineAICopilot),
             baseURL: nil
         )
         return webView
@@ -57,24 +74,11 @@ struct RichEditorWebView: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
 
-        // Switch theme smoothly in-place without losing cursor/selection
-        if context.coordinator.loadedTheme != theme {
+        // Switch studio theme OR live mirrored blog theme smoothly in-place without losing cursor/selection
+        if context.coordinator.loadedTheme != theme || context.coordinator.loadedBlogTheme != blogTheme {
             context.coordinator.loadedTheme = theme
-            let p = theme.palette
-            let js = """
-            if (window.qpApplyTheme) {
-                window.qpApplyTheme({
-                    canvas: \(jsString(p.canvasHex)),
-                    ink: \(jsString(p.inkHex)),
-                    secondary: \(jsString(p.secondaryHex)),
-                    muted: \(jsString(p.mutedHex)),
-                    accent: \(jsString(p.accentHex)),
-                    border: \(jsString(p.borderHex)),
-                    surface: \(jsString(p.surfaceHex)),
-                    dark: \(theme.isDark ? "true" : "false")
-                });
-            }
-            """
+            context.coordinator.loadedBlogTheme = blogTheme
+            let js = buildThemeUpdateJS(theme: theme, blogTheme: blogTheme)
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
 
@@ -88,7 +92,7 @@ struct RichEditorWebView: NSViewRepresentable {
                 webView.evaluateJavaScript(js, completionHandler: nil)
             } else {
                 webView.loadHTMLString(
-                    Self.buildEditorShellHTML(theme: theme, enableInlineAICopilot: enableInlineAICopilot),
+                    Self.buildEditorShellHTML(theme: theme, blogTheme: blogTheme, enableInlineAICopilot: enableInlineAICopilot),
                     baseURL: nil
                 )
             }
@@ -105,6 +109,58 @@ struct RichEditorWebView: NSViewRepresentable {
                 webView.evaluateJavaScript(js, completionHandler: nil)
             }
         }
+
+        // Insert editorial block triggered from the native SwiftUI Insert Block Bar (or AI Short Summary)
+        if let insert = pendingBlockInsert, context.coordinator.lastBlockInsertToken != insert.token {
+            context.coordinator.lastBlockInsertToken = insert.token
+            let customArg = insert.customHTML.map { jsString($0) } ?? "null"
+            let js = "window.qpInsertBlock && window.qpInsertBlock(\(jsString(insert.blockType)), \(customArg), \(insert.insertAtTop ? "true" : "false"));"
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func buildThemeUpdateJS(theme: StudioTheme, blogTheme: BlogThemeProfile?) -> String {
+        let p = theme.palette
+        let canvasHex = blogTheme?.backgroundHex ?? p.canvasHex
+        let inkHex = blogTheme?.inkHex ?? p.inkHex
+        let secondaryHex = blogTheme?.secondaryHex ?? p.secondaryHex
+        let mutedHex = blogTheme?.mutedHex ?? p.mutedHex
+        let accentHex = blogTheme?.accentHex ?? p.accentHex
+        let borderHex = blogTheme?.borderHex ?? p.borderHex
+        let surfaceHex = blogTheme?.surfaceHex ?? p.surfaceHex
+        let isDark = blogTheme?.isDark ?? theme.isDark
+        let headingFont = blogTheme?.headingFont ?? "\"New York\", Georgia, \"Times New Roman\", serif"
+        let bodyFont = blogTheme?.bodyFont ?? "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Inter\", sans-serif"
+        let bodySize = blogTheme?.bodyFontSizePx ?? 17
+        let lineHeight = blogTheme?.lineHeight ?? 1.78
+        let fontLinksJSON: String = {
+            let links = blogTheme?.googleFontLinks ?? []
+            if let data = try? JSONSerialization.data(withJSONObject: links),
+               let str = String(data: data, encoding: .utf8) {
+                return str
+            }
+            return "[]"
+        }()
+
+        return """
+        if (window.qpApplyTheme) {
+            window.qpApplyTheme({
+                canvas: \(jsString(canvasHex)),
+                ink: \(jsString(inkHex)),
+                secondary: \(jsString(secondaryHex)),
+                muted: \(jsString(mutedHex)),
+                accent: \(jsString(accentHex)),
+                border: \(jsString(borderHex)),
+                surface: \(jsString(surfaceHex)),
+                headingFont: \(jsString(headingFont)),
+                bodyFont: \(jsString(bodyFont)),
+                bodySize: \(bodySize),
+                lineHeight: \(lineHeight),
+                fontLinks: \(fontLinksJSON),
+                dark: \(isDark ? "true" : "false")
+            });
+        }
+        """
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
@@ -132,7 +188,9 @@ struct RichEditorWebView: NSViewRepresentable {
         var loadedDraftId: UUID?
         var loadedRevision: Int = -1
         var loadedTheme: StudioTheme = .paper
+        var loadedBlogTheme: BlogThemeProfile? = nil
         var lastAIActionToken: UUID?
+        var lastBlockInsertToken: UUID?
         var isLoaded = false
 
         init(_ parent: RichEditorWebView) {
@@ -287,25 +345,45 @@ struct RichEditorWebView: NSViewRepresentable {
         }
     }
 
-    static func buildEditorShellHTML(theme: StudioTheme, enableInlineAICopilot: Bool) -> String {
+    static func buildEditorShellHTML(theme: StudioTheme, blogTheme: BlogThemeProfile?, enableInlineAICopilot: Bool) -> String {
         let p = theme.palette
-        let darkClass = theme.isDark ? "qp-dark" : ""
+        let bgHex = blogTheme?.backgroundHex ?? p.canvasHex
+        let inkHex = blogTheme?.inkHex ?? p.inkHex
+        let secondaryHex = blogTheme?.secondaryHex ?? p.secondaryHex
+        let mutedHex = blogTheme?.mutedHex ?? p.mutedHex
+        let accentHex = blogTheme?.accentHex ?? p.accentHex
+        let borderHex = blogTheme?.borderHex ?? p.borderHex
+        let surfaceHex = blogTheme?.surfaceHex ?? p.surfaceHex
+        let isDark = blogTheme?.isDark ?? theme.isDark
+        let headingFont = blogTheme?.headingFont ?? "\"New York\", Georgia, \"Times New Roman\", serif"
+        let bodyFont = blogTheme?.bodyFont ?? "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Inter\", sans-serif"
+        let bodySize = blogTheme?.bodyFontSizePx ?? 17
+        let bodyLH = blogTheme?.lineHeight ?? 1.78
+        let darkClass = isDark ? "qp-dark" : ""
+        let fontLinksHTML = (blogTheme?.googleFontLinks ?? []).map { href in
+            "<link data-qp-blog-font rel=\"stylesheet\" href=\"\(EditorialHTMLConverter.escapeHTML(href))\">"
+        }.joined(separator: "\n")
         let aiToolbarHTML = enableInlineAICopilot ? "<div class=\"sep\"></div><button id=\"aiMenuBtn\" class=\"ai-btn\" type=\"button\">✦ AI Rewrite ▾</button>" : ""
         return """
         <!doctype html>
         <html class="\(darkClass)">
         <head>
         <meta charset="utf-8">
+        \(fontLinksHTML)
         <style>
           :root {
-            --bg: \(p.canvasHex);
-            --ink: \(p.inkHex);
-            --secondary: \(p.secondaryHex);
-            --muted: \(p.mutedHex);
-            --accent: \(p.accentHex);
-            --border: \(p.borderHex);
-            --surface: \(p.surfaceHex);
-            --menu-bg: \(theme.isDark ? "#232328" : p.canvasHex);
+            --bg: \(bgHex);
+            --ink: \(inkHex);
+            --secondary: \(secondaryHex);
+            --muted: \(mutedHex);
+            --accent: \(accentHex);
+            --border: \(borderHex);
+            --surface: \(surfaceHex);
+            --menu-bg: \(isDark ? "#232328" : bgHex);
+            --font-heading: \(headingFont);
+            --font-body: \(bodyFont);
+            --body-size: \(bodySize)px;
+            --body-lh: \(bodyLH);
           }
           html.qp-dark {
             --menu-bg: #232328;
@@ -316,22 +394,23 @@ struct RichEditorWebView: NSViewRepresentable {
             padding: 0;
             background: transparent;
             color: var(--ink);
-            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
+            font-family: var(--font-body);
             -webkit-font-smoothing: antialiased;
             overflow: hidden;
           }
           #editor {
             min-height: 460px;
             outline: none;
-            font-size: 17px;
-            line-height: 1.78;
+            font-family: var(--font-body);
+            font-size: var(--body-size);
+            line-height: var(--body-lh);
             color: var(--ink);
             padding: 4px 2px 180px 2px;
             caret-color: var(--accent);
             position: relative;
           }
           #editor.is-empty:before {
-            content: "Write your story, drop an image, or type / for blocks…";
+            content: "Write your story, drop an image, or type / for editorial blocks…";
             color: var(--muted);
             pointer-events: none;
             font-style: italic;
@@ -343,8 +422,8 @@ struct RichEditorWebView: NSViewRepresentable {
             margin: 0 0 18px 0;
           }
           #editor h2 {
-            font-family: "New York", Georgia, "Times New Roman", serif;
-            font-size: 25px;
+            font-family: var(--font-heading);
+            font-size: 26px;
             font-weight: 700;
             line-height: 1.28;
             letter-spacing: -0.015em;
@@ -352,8 +431,8 @@ struct RichEditorWebView: NSViewRepresentable {
             color: var(--ink);
           }
           #editor h3 {
-            font-family: "New York", Georgia, serif;
-            font-size: 19.5px;
+            font-family: var(--font-heading);
+            font-size: 20px;
             font-weight: 700;
             line-height: 1.35;
             margin: 26px 0 10px 0;
@@ -361,18 +440,38 @@ struct RichEditorWebView: NSViewRepresentable {
           }
           #editor blockquote {
             margin: 24px 0;
-            padding: 12px 20px;
+            padding: 14px 20px;
             border-left: 3.5px solid var(--accent);
             background: var(--surface);
             border-radius: 0 10px 10px 0;
-            font-family: "New York", Georgia, serif;
+            font-family: var(--font-heading);
             font-style: italic;
             font-size: 18px;
             color: var(--secondary);
           }
           #editor blockquote p { margin: 0; }
-          #editor .qp-callout {
+
+          /* Editorial Blocks (Mid-Article Blobs, Summaries, Takeaways, Stats, Pros & Cons, FAQ, CTA) */
+          #editor .qp-callout,
+          #editor .qp-summary-box,
+          #editor .qp-takeaways-box,
+          #editor .qp-stat-box,
+          #editor .qp-pros-cons,
+          #editor .qp-faq-box,
+          #editor .qp-cta-wrap {
+            position: relative;
             margin: 24px 0;
+          }
+          #editor .qp-block-label {
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+            font-size: 10.5px;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--accent);
+            margin-bottom: 8px;
+          }
+          #editor .qp-callout {
             padding: 16px 20px;
             background: var(--surface);
             border: 1px solid var(--border);
@@ -380,6 +479,175 @@ struct RichEditorWebView: NSViewRepresentable {
             border-radius: 10px;
             font-size: 15.5px;
             line-height: 1.65;
+          }
+          #editor .qp-callout-tip {
+            background: rgba(38, 115, 78, 0.08);
+            border-left-color: #26734E;
+          }
+          #editor .qp-callout-tip .qp-block-label {
+            color: #26734E;
+          }
+          html.qp-dark #editor .qp-callout-tip {
+            background: rgba(90, 201, 144, 0.12);
+            border-left-color: #5AC990;
+          }
+          html.qp-dark #editor .qp-callout-tip .qp-block-label {
+            color: #5AC990;
+          }
+          #editor .qp-callout-warn {
+            background: rgba(168, 102, 12, 0.09);
+            border-left-color: #C77C14;
+          }
+          #editor .qp-callout-warn .qp-block-label {
+            color: #B4690E;
+          }
+          html.qp-dark #editor .qp-callout-warn {
+            background: rgba(240, 178, 76, 0.12);
+            border-left-color: #F0B24C;
+          }
+          html.qp-dark #editor .qp-callout-warn .qp-block-label {
+            color: #F0B24C;
+          }
+          #editor .qp-summary-box {
+            padding: 18px 22px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-top: 3px solid var(--accent);
+            border-radius: 11px;
+            font-size: 15.5px;
+            line-height: 1.68;
+          }
+          #editor .qp-summary-box p:last-child,
+          #editor .qp-summary-box ul:last-child,
+          #editor .qp-takeaways-box ul:last-child,
+          #editor .qp-callout p:last-child,
+          #editor .qp-faq-box p:last-child {
+            margin-bottom: 0;
+          }
+          #editor .qp-takeaways-box {
+            padding: 18px 22px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 11px;
+            font-size: 15.5px;
+            line-height: 1.65;
+          }
+          #editor .qp-stat-box {
+            padding: 20px 24px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            text-align: center;
+          }
+          #editor .qp-stat-value {
+            font-family: var(--font-heading);
+            font-size: 38px;
+            font-weight: 800;
+            line-height: 1.15;
+            color: var(--accent);
+            margin-bottom: 6px;
+          }
+          #editor .qp-stat-caption {
+            font-size: 14.5px;
+            color: var(--secondary);
+            margin: 0;
+          }
+          #editor .qp-pros-cons {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 14px;
+          }
+          #editor .qp-pros-col, #editor .qp-cons-col {
+            padding: 15px 18px;
+            border-radius: 10px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            font-size: 14.5px;
+            line-height: 1.6;
+          }
+          #editor .qp-pros-col { border-top: 3px solid #26734E; }
+          #editor .qp-cons-col { border-top: 3px solid #C43B2B; }
+          #editor .qp-pros-col .qp-block-label { color: #26734E; }
+          #editor .qp-cons-col .qp-block-label { color: #C43B2B; }
+          html.qp-dark #editor .qp-pros-col .qp-block-label { color: #5AC990; }
+          html.qp-dark #editor .qp-cons-col .qp-block-label { color: #F06A56; }
+          #editor .qp-pros-cons ul {
+            margin: 0;
+            padding-left: 18px;
+          }
+          #editor .qp-faq-box {
+            padding: 16px 20px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            font-size: 15.5px;
+          }
+          #editor .qp-faq-q {
+            font-family: var(--font-heading);
+            font-size: 17px;
+            font-weight: 700;
+            color: var(--ink);
+            margin: 0 0 8px 0;
+          }
+          #editor .qp-cta-wrap {
+            padding: 16px 20px;
+            border: 1px dashed var(--border);
+            border-radius: 11px;
+            text-align: center;
+          }
+          #editor .qp-cta-btn {
+            display: inline-block;
+            padding: 10px 22px;
+            border-radius: 8px;
+            background: var(--accent);
+            color: #FFFFFF !important;
+            text-decoration: none !important;
+            font-size: 14.5px;
+            font-weight: 700;
+          }
+          #editor .qp-source-credit {
+            margin-top: 28px;
+            padding-top: 14px;
+            border-top: 1px solid var(--border);
+            font-size: 13.5px;
+            color: var(--muted);
+            font-style: italic;
+          }
+          #editor .qp-block-remove {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            border: 1px solid var(--border);
+            background: var(--bg);
+            color: var(--muted);
+            font-size: 13px;
+            font-weight: 700;
+            line-height: 1;
+            cursor: pointer;
+            opacity: 0;
+            transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            user-select: none;
+            z-index: 4;
+          }
+          #editor .qp-callout:hover > .qp-block-remove,
+          #editor .qp-summary-box:hover > .qp-block-remove,
+          #editor .qp-takeaways-box:hover > .qp-block-remove,
+          #editor .qp-stat-box:hover > .qp-block-remove,
+          #editor .qp-pros-cons:hover > .qp-block-remove,
+          #editor .qp-faq-box:hover > .qp-block-remove,
+          #editor .qp-cta-wrap:hover > .qp-block-remove {
+            opacity: 1;
+          }
+          #editor .qp-block-remove:hover {
+            background: #C43B2B;
+            border-color: #C43B2B;
+            color: #fff;
           }
           #editor ul, #editor ol {
             margin: 0 0 20px 0;
@@ -590,7 +858,9 @@ struct RichEditorWebView: NSViewRepresentable {
             position: fixed;
             display: none;
             flex-direction: column;
-            width: 244px;
+            width: 264px;
+            max-height: 360px;
+            overflow-y: auto;
             background: var(--menu-bg);
             border: 1px solid var(--border);
             border-radius: 12px;
@@ -673,15 +943,24 @@ struct RichEditorWebView: NSViewRepresentable {
           </div>
 
           <div id="slashMenu">
-            <div class="slash-header">Insert Block</div>
-            <div class="slash-item active" data-block="h2"><span class="slash-badge">H2</span>Section Heading</div>
+            <div class="slash-header">Editorial Callouts & Summaries</div>
+            <div class="slash-item active" data-block="summary"><span class="slash-badge">TL</span>Short Summary / TL;DR</div>
+            <div class="slash-item" data-block="callout"><span class="slash-badge">!</span>Editorial Highlight Blob</div>
+            <div class="slash-item" data-block="tip"><span class="slash-badge">✓</span>Key Tip / Pro Advice</div>
+            <div class="slash-item" data-block="warning"><span class="slash-badge">▲</span>Warning / Watch Out</div>
+            <div class="slash-item" data-block="takeaways"><span class="slash-badge">★</span>Key Takeaways Box</div>
+            <div class="slash-item" data-block="stat"><span class="slash-badge">#</span>Spotlight Stat / Metric</div>
+            <div class="slash-item" data-block="proscons"><span class="slash-badge">±</span>Pros & Cons Comparison</div>
+            <div class="slash-item" data-block="faq"><span class="slash-badge">?</span>FAQ / Q&A Block (AEO)</div>
+            <div class="slash-header">Structure & Media</div>
+            <div class="slash-item" data-block="h2"><span class="slash-badge">H2</span>Section Heading</div>
             <div class="slash-item" data-block="h3"><span class="slash-badge">H3</span>Subheading</div>
             <div class="slash-item" data-block="ul"><span class="slash-badge">•</span>Bullet List</div>
             <div class="slash-item" data-block="ol"><span class="slash-badge">1.</span>Numbered List</div>
             <div class="slash-item" data-block="quote"><span class="slash-badge">❝</span>Pull Quote</div>
-            <div class="slash-item" data-block="callout"><span class="slash-badge">!</span>Editorial Callout</div>
-            <div class="slash-item" data-block="image"><span class="slash-badge"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.7" cy="6.2" r="1.1"/><path d="M14 11l-3.2-3.2a1 1 0 0 0-1.4 0L4.5 13.5"/></svg></span>Inline Image…</div>
             <div class="slash-item" data-block="table"><span class="slash-badge">⊞</span>Comparison Table</div>
+            <div class="slash-item" data-block="cta"><span class="slash-badge">→</span>Call-to-Action Button</div>
+            <div class="slash-item" data-block="image"><span class="slash-badge"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.7" cy="6.2" r="1.1"/><path d="M14 11l-3.2-3.2a1 1 0 0 0-1.4 0L4.5 13.5"/></svg></span>Inline Image…</div>
             <div class="slash-item" data-block="hr"><span class="slash-badge">—</span>Section Divider</div>
           </div>
 
@@ -718,7 +997,7 @@ struct RichEditorWebView: NSViewRepresentable {
 
             function getCleanEditorHTML() {
               const clone = editor.cloneNode(true);
-              clone.querySelectorAll('.qp-fig-remove').forEach(btn => btn.remove());
+              clone.querySelectorAll('.qp-fig-remove, .qp-block-remove').forEach(btn => btn.remove());
               return clone.innerHTML;
             }
 
@@ -736,7 +1015,9 @@ struct RichEditorWebView: NSViewRepresentable {
               }, 110);
             }
 
-            function attachFigureRemoveButtons() {
+            const BLOCK_SELECTOR = '.qp-callout, .qp-summary-box, .qp-takeaways-box, .qp-stat-box, .qp-pros-cons, .qp-faq-box, .qp-cta-wrap';
+
+            function attachBlockRemoveButtons() {
               editor.querySelectorAll('figure.qp-figure').forEach(fig => {
                 if (!fig.querySelector('.qp-fig-remove')) {
                   const btn = document.createElement('button');
@@ -748,16 +1029,39 @@ struct RichEditorWebView: NSViewRepresentable {
                   fig.appendChild(btn);
                 }
               });
+              editor.querySelectorAll(BLOCK_SELECTOR).forEach(box => {
+                if (!box.querySelector(':scope > .qp-block-remove')) {
+                  const btn = document.createElement('button');
+                  btn.className = 'qp-block-remove';
+                  btn.type = 'button';
+                  btn.setAttribute('contenteditable', 'false');
+                  btn.title = 'Remove block';
+                  btn.textContent = '×';
+                  box.appendChild(btn);
+                }
+              });
             }
 
             editor.addEventListener('click', (e) => {
-              const removeBtn = e.target.closest('.qp-fig-remove');
-              if (removeBtn) {
+              const figBtn = e.target.closest('.qp-fig-remove');
+              if (figBtn) {
                 e.preventDefault();
                 e.stopPropagation();
-                const fig = removeBtn.closest('figure');
+                const fig = figBtn.closest('figure');
                 if (fig) {
                   fig.remove();
+                  emitHTML();
+                  postHeight();
+                }
+                return;
+              }
+              const blockBtn = e.target.closest('.qp-block-remove');
+              if (blockBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                const block = blockBtn.closest(BLOCK_SELECTOR);
+                if (block) {
+                  block.remove();
                   emitHTML();
                   postHeight();
                 }
@@ -781,7 +1085,26 @@ struct RichEditorWebView: NSViewRepresentable {
               root.setProperty('--border', t.border);
               root.setProperty('--surface', t.surface);
               root.setProperty('--menu-bg', t.dark ? '#232328' : t.canvas);
+              if (t.headingFont) root.setProperty('--font-heading', t.headingFont);
+              if (t.bodyFont) root.setProperty('--font-body', t.bodyFont);
+              if (t.bodySize) root.setProperty('--body-size', t.bodySize + 'px');
+              if (t.lineHeight) root.setProperty('--body-lh', String(t.lineHeight));
               document.documentElement.classList.toggle('qp-dark', !!t.dark);
+
+              // Swap live blog Google Font stylesheets cleanly
+              document.head.querySelectorAll('link[data-qp-blog-font]').forEach(el => el.remove());
+              if (Array.isArray(t.fontLinks)) {
+                t.fontLinks.forEach(href => {
+                  if (typeof href === 'string' && href.startsWith('https://')) {
+                    const link = document.createElement('link');
+                    link.setAttribute('data-qp-blog-font', '1');
+                    link.rel = 'stylesheet';
+                    link.href = href;
+                    document.head.appendChild(link);
+                  }
+                });
+              }
+              setTimeout(postHeight, 120);
             };
 
             window.qpSetHTML = function(newHTML, nextDraftId) {
@@ -796,7 +1119,7 @@ struct RichEditorWebView: NSViewRepresentable {
               if (getCleanEditorHTML() !== safe) {
                 editor.innerHTML = safe;
               }
-              attachFigureRemoveButtons();
+              attachBlockRemoveButtons();
               syncEmptyClass();
               postHeight();
             };
@@ -1106,6 +1429,82 @@ struct RichEditorWebView: NSViewRepresentable {
               slashItems.forEach((el, i) => el.classList.toggle('active', i === slashIndex));
             }
 
+            function blockTemplateHTML(block) {
+              switch (block) {
+                case 'summary':
+                  return '<div class="qp-summary-box" data-qp-block="summary"><div class="qp-block-label">TL;DR &middot; SHORT SUMMARY</div><p>Write a crisp 2-sentence overview of the story so busy readers get the core takeaway immediately.</p><ul><li>Key point one</li><li>Key point two</li></ul></div><p><br></p>';
+                case 'callout':
+                  return '<div class="qp-callout" data-qp-block="callout"><div class="qp-block-label">EDITORIAL HIGHLIGHT</div><p><strong>Key Note:</strong> Highlight a crucial insight, quote, or context right in the middle of your article.</p></div><p><br></p>';
+                case 'tip':
+                  return '<div class="qp-callout qp-callout-tip" data-qp-block="tip"><div class="qp-block-label">PRO TIP</div><p>Share practical advice or a quick shortcut your readers can apply right away.</p></div><p><br></p>';
+                case 'warning':
+                  return '<div class="qp-callout qp-callout-warn" data-qp-block="warning"><div class="qp-block-label">WATCH OUT</div><p>Call out an important caveat, limitation, or common pitfall readers should know about.</p></div><p><br></p>';
+                case 'takeaways':
+                  return '<div class="qp-takeaways-box" data-qp-block="takeaways"><div class="qp-block-label">KEY TAKEAWAYS</div><ul><li><strong>First takeaway:</strong> Concise factual point.</li><li><strong>Second takeaway:</strong> What changes for readers.</li><li><strong>Third takeaway:</strong> What to watch next.</li></ul></div><p><br></p>';
+                case 'stat':
+                  return '<div class="qp-stat-box" data-qp-block="stat"><div class="qp-block-label">BY THE NUMBERS</div><div class="qp-stat-value">42%</div><p class="qp-stat-caption">Explain what this headline figure means and cite the source.</p></div><p><br></p>';
+                case 'proscons':
+                  return '<div class="qp-pros-cons" data-qp-block="proscons"><div class="qp-pros-col"><div class="qp-block-label">PROS</div><ul><li>Strong point one</li><li>Strong point two</li></ul></div><div class="qp-cons-col"><div class="qp-block-label">CONS</div><ul><li>Limitation one</li><li>Limitation two</li></ul></div></div><p><br></p>';
+                case 'faq':
+                  return '<div class="qp-faq-box" data-qp-block="faq"><div class="qp-block-label">QUICK Q&amp;A</div><p class="qp-faq-q">What is the most common reader question here?</p><p>Give a direct, clear 2-sentence answer tailored for both readers and AI search engines.</p></div><p><br></p>';
+                case 'cta':
+                  return '<div class="qp-cta-wrap" data-qp-block="cta"><a class="qp-cta-btn" href="https://example.com">Read the Full Guide &rarr;</a></div><p><br></p>';
+                case 'table':
+                  return '<table><thead><tr><th>Feature</th><th>Option A</th><th>Option B</th></tr></thead><tbody><tr><td>Pricing</td><td>Free</td><td>Pro</td></tr><tr><td>Best for</td><td>Solo bloggers</td><td>Teams</td></tr></tbody></table><p><br></p>';
+                case 'hr':
+                  return '<hr><p><br></p>';
+                default:
+                  return null;
+              }
+            }
+
+            function insertHTMLBlock(markup, insertAtTop) {
+              const safe = sanitizeIncomingHTML(markup);
+              editor.focus();
+              if (insertAtTop) {
+                const tpl = document.createElement('template');
+                tpl.innerHTML = safe;
+                const first = editor.firstChild;
+                if (first) {
+                  editor.insertBefore(tpl.content, first);
+                } else {
+                  editor.appendChild(tpl.content);
+                }
+              } else {
+                const sel = window.getSelection();
+                if (sel && sel.rangeCount > 0 && editor.contains(sel.getRangeAt(0).startContainer)) {
+                  document.execCommand('insertHTML', false, safe);
+                } else {
+                  const tpl = document.createElement('template');
+                  tpl.innerHTML = safe;
+                  editor.appendChild(tpl.content);
+                }
+              }
+              attachBlockRemoveButtons();
+              emitHTML();
+              setTimeout(postHeight, 100);
+            }
+
+            window.qpInsertBlock = function(blockType, customHTML, insertAtTop) {
+              if (blockType === 'raw' && customHTML) {
+                insertHTMLBlock(customHTML + '<p><br></p>', !!insertAtTop);
+                return;
+              }
+              if (blockType === 'image') {
+                savedRange = window.getSelection()?.rangeCount ? window.getSelection().getRangeAt(0).cloneRange() : null;
+                window.webkit?.messageHandlers?.pickImage?.postMessage(true);
+                return;
+              }
+              if (blockType === 'quote') {
+                insertHTMLBlock('<blockquote><p>Add a memorable pull quote or key statement from the story.</p></blockquote><p><br></p>', !!insertAtTop);
+                return;
+              }
+              const tpl = customHTML || blockTemplateHTML(blockType);
+              if (tpl) {
+                insertHTMLBlock(tpl, !!insertAtTop);
+              }
+            };
+
             function executeSlashBlock(block) {
               closeSlashMenu();
               const sel = window.getSelection();
@@ -1123,17 +1522,18 @@ struct RichEditorWebView: NSViewRepresentable {
               else if (block === 'ul') document.execCommand('insertUnorderedList');
               else if (block === 'ol') document.execCommand('insertOrderedList');
               else if (block === 'quote') document.execCommand('formatBlock', false, 'blockquote');
-              else if (block === 'callout') {
-                document.execCommand('insertHTML', false, '<div class="qp-callout"><strong>Key Note:</strong> Add an important insight or highlight here.</div><p><br></p>');
-              } else if (block === 'hr') {
-                document.execCommand('insertHTML', false, '<hr><p><br></p>');
-              } else if (block === 'table') {
-                document.execCommand('insertHTML', false, '<table><thead><tr><th>Metric</th><th>Before</th><th>After</th></tr></thead><tbody><tr><td>Value</td><td>-</td><td>-</td></tr></tbody></table><p><br></p>');
-              } else if (block === 'image') {
+              else if (block === 'image') {
                 savedRange = window.getSelection()?.rangeCount ? window.getSelection().getRangeAt(0).cloneRange() : null;
                 window.webkit?.messageHandlers?.pickImage?.postMessage(true);
+              } else {
+                const tpl = blockTemplateHTML(block);
+                if (tpl) {
+                  document.execCommand('insertHTML', false, tpl);
+                  attachBlockRemoveButtons();
+                }
               }
               emitHTML();
+              setTimeout(postHeight, 80);
             }
 
             slashItems.forEach((item, idx) => {

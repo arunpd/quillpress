@@ -135,6 +135,22 @@ public extension Color {
             opacity: alpha
         )
     }
+
+    init?(hexString: String, alpha: Double = 1.0) {
+        let cleaned = hexString
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        let expanded: String
+        if cleaned.count == 3 {
+            expanded = cleaned.map { "\($0)\($0)" }.joined()
+        } else if cleaned.count == 6 {
+            expanded = cleaned
+        } else {
+            return nil
+        }
+        guard let value = UInt32(expanded, radix: 16) else { return nil }
+        self.init(hex: value, alpha: alpha)
+    }
 }
 
 public struct EditorialPillButtonStyle: ButtonStyle {

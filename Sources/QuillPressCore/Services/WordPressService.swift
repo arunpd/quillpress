@@ -575,6 +575,313 @@ enum WordPressService {
         return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.84])
     }
 
+    // MARK: - WordPress Media Library Search (Related Blog Image Reuse)
+
+    static func searchMedia(query: String, site: WPSiteConfig, appPassword: String?, perPage: Int = 16) async -> [WPMediaItem] {
+        guard var comps = URLComponents(string: "\(site.normalizedBaseURL)/wp-json/wp/v2/media") else { return [] }
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "media_type", value: "image"),
+            URLQueryItem(name: "per_page", value: "\(perPage)"),
+            URLQueryItem(name: "orderby", value: "date"),
+            URLQueryItem(name: "order", value: "desc")
+        ]
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            items.append(URLQueryItem(name: "search", value: trimmed))
+        }
+        comps.queryItems = items
+        guard let url = comps.url else { return [] }
+
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue("QuillPress/1.0", forHTTPHeaderField: "User-Agent")
+        if let pass = appPassword, !pass.isEmpty {
+            req.setValue(authHeader(username: site.username, appPassword: pass), forHTTPHeaderField: "Authorization")
+        }
+
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+
+        return arr.compactMap { item -> WPMediaItem? in
+            guard let id = item["id"] as? Int,
+                  let sourceURL = item["source_url"] as? String, !sourceURL.isEmpty else { return nil }
+            let titleRaw = (item["title"] as? [String: Any])?["rendered"] as? String ?? ""
+            let alt = (item["alt_text"] as? String) ?? ""
+            let details = item["media_details"] as? [String: Any]
+            let width = details?["width"] as? Int
+            let height = details?["height"] as? Int
+            let sizes = details?["sizes"] as? [String: Any]
+            let thumb = ((sizes?["medium_large"] as? [String: Any])?["source_url"] as? String)
+                ?? ((sizes?["medium"] as? [String: Any])?["source_url"] as? String)
+                ?? sourceURL
+            return WPMediaItem(
+                id: id,
+                title: EditorialHTMLConverter.stripHTML(titleRaw),
+                altText: EditorialHTMLConverter.decodeEntities(alt),
+                sourceURL: sourceURL,
+                thumbnailURL: thumb,
+                width: width,
+                height: height
+            )
+        }
+    }
+
+    static func findBestRelatedMedia(title: String, category: String?, site: WPSiteConfig, appPassword: String?) async -> WPMediaItem? {
+        let stopWords: Set<String> = [
+            "the", "and", "for", "with", "from", "that", "this", "into", "over", "after", "about",
+            "your", "what", "when", "where", "how", "why", "will", "says", "said", "warns", "new",
+            "more", "than", "are", "was", "were", "has", "have", "can", "not", "all", "its", "their",
+            "now", "out", "you", "they", "but", "who", "may", "could", "should", "would", "just", "here"
+        ]
+        let tokens = title
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count >= 3 && !stopWords.contains($0.lowercased()) }
+
+        var candidateQueries: [String] = []
+        if tokens.count >= 2 {
+            candidateQueries.append(tokens.prefix(2).joined(separator: " "))
+        }
+        for tok in tokens.prefix(4) where !candidateQueries.contains(tok) {
+            candidateQueries.append(tok)
+        }
+        if let cat = category?.trimmingCharacters(in: .whitespacesAndNewlines), !cat.isEmpty {
+            candidateQueries.append(cat)
+        }
+
+        for q in candidateQueries {
+            let results = await searchMedia(query: q, site: site, appPassword: appPassword, perPage: 8)
+            // Prefer wide editorial photos (>= 480px wide, avoiding square favicons/avatars)
+            if let wide = results.first(where: { ($0.width ?? 800) >= 480 && ($0.height ?? 320) >= 260 }) {
+                return wide
+            }
+            if let fallback = results.first(where: { ($0.width ?? 600) >= 320 }) {
+                return fallback
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Live WordPress Blog Theme Extractor (Mirrors Real Blog Look in WYSIWYG)
+
+    static func fetchBlogThemeProfile(site: WPSiteConfig) async -> BlogThemeProfile {
+        var profile = BlogThemeProfile(siteName: site.name)
+        guard let homeURL = URL(string: site.normalizedBaseURL) else { return profile }
+
+        var req = URLRequest(url: homeURL, timeoutInterval: 15)
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 QuillPress/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (homeData, homeResp) = try? await URLSession.shared.data(for: req),
+              let http = homeResp as? HTTPURLResponse, http.statusCode < 400,
+              let homeHTML = String(data: homeData, encoding: .utf8) ?? String(data: homeData, encoding: .isoLatin1) else {
+            return profile
+        }
+
+        // Collect Google Fonts <link> stylesheets from live blog
+        let googleFontLinks = extractGoogleFontLinks(from: homeHTML)
+        profile.googleFontLinks = googleFontLinks
+
+        // Gather inline <style> blocks + up to 2 theme stylesheets from /wp-content/themes/
+        var combinedCSS = extractInlineStyles(from: homeHTML)
+        let themeCSSURLs = extractThemeStylesheetURLs(from: homeHTML, baseURL: homeURL)
+        for cssURL in themeCSSURLs.prefix(2) {
+            var cssReq = URLRequest(url: cssURL, timeoutInterval: 10)
+            cssReq.setValue("Mozilla/5.0 QuillPress/1.0", forHTTPHeaderField: "User-Agent")
+            if let (cssData, cssResp) = try? await URLSession.shared.data(for: cssReq),
+               let cssHTTP = cssResp as? HTTPURLResponse, cssHTTP.statusCode < 400,
+               let cssText = String(data: cssData, encoding: .utf8) {
+                combinedCSS += "\n" + String(cssText.prefix(140_000))
+            }
+        }
+
+        // 1. Background color
+        if let bg = firstHexColor(in: combinedCSS, patterns: [
+            #"--(?:wp--preset--color--(?:base|background|canvas)|bg|background|canvas|paper|surface-page)\s*:\s*(#[0-9a-fA-F]{3,6})"#,
+            #"(?:body|html)\s*\{[^\}]{0,400}?background(?:-color)?\s*:\s*(#[0-9a-fA-F]{3,6})"#
+        ]) {
+            profile.backgroundHex = bg
+        }
+
+        let isDark = isColorDark(hex: profile.backgroundHex)
+        profile.isDark = isDark
+        profile.surfaceHex = isDark ? "#1C1E24" : "#F6F5F2"
+        profile.borderHex = isDark ? "#2E313A" : "#E5E2DC"
+        profile.inkHex = isDark ? "#F3F4F6" : "#18181B"
+        profile.secondaryHex = isDark ? "#D1D5DB" : "#4B5563"
+        profile.mutedHex = isDark ? "#9CA3AF" : "#6B7280"
+
+        // 2. Primary Ink color (only apply if contrast matches background polarity)
+        if let ink = firstHexColor(in: combinedCSS, patterns: [
+            #"--(?:wp--preset--color--(?:contrast|ink|text|foreground)|ink|text-primary|body-color)\s*:\s*(#[0-9a-fA-F]{3,6})"#,
+            #"body\s*\{[^\}]{0,400}?(?<![a-z-])color\s*:\s*(#[0-9a-fA-F]{3,6})"#
+        ]), isColorDark(hex: ink) != isDark {
+            profile.inkHex = ink
+        }
+
+        // 3. Brand Accent / Link color
+        if let accent = firstHexColor(in: combinedCSS, patterns: [
+            #"--(?:wp--preset--color--(?:primary|accent|vivid-red|brand)|accent|primary|brand|vermilion|link-color)\s*:\s*(#[0-9a-fA-F]{3,6})"#,
+            #"(?:^|\s)a\s*\{[^\}]{0,260}?(?<![a-z-])color\s*:\s*(#[0-9a-fA-F]{3,6})"#,
+            #"meta[^>]+name=['"]theme-color['"][^>]+content=['"](#[0-9a-fA-F]{3,6})['"]"#
+        ]), !isNearGrayscale(hex: accent) {
+            profile.accentHex = accent
+        } else if let themeColor = firstHexColor(in: homeHTML, patterns: [
+            #"meta[^>]+name=['"]theme-color['"][^>]+content=['"](#[0-9a-fA-F]{3,6})['"]"#
+        ]), !isNearGrayscale(hex: themeColor) {
+            profile.accentHex = themeColor
+        }
+
+        // 4. Typography (Google Font families or CSS font-family rules)
+        let googleFamilies = extractGoogleFontFamilies(from: googleFontLinks)
+        if let hFont = firstFontFamily(in: combinedCSS, patterns: [
+            #"--(?:font-heading|font-editorial|font-serif|wp--preset--font-family--(?:heading|serif))\s*:\s*([^;\}]+)"#,
+            #"(?:h1|h2|\.entry-title|\.post-title)\s*\{[^\}]{0,400}?font-family\s*:\s*([^;\}]+)"#
+        ]) {
+            profile.headingFont = hFont
+        } else if let firstGF = googleFamilies.first {
+            profile.headingFont = "\"\(firstGF)\", Georgia, serif"
+        }
+
+        if let bFont = firstFontFamily(in: combinedCSS, patterns: [
+            #"--(?:font-body|font-sans|wp--preset--font-family--(?:body|sans))\s*:\s*([^;\}]+)"#,
+            #"body\s*\{[^\}]{0,400}?font-family\s*:\s*([^;\}]+)"#
+        ]) {
+            profile.bodyFont = bFont
+        } else if googleFamilies.count >= 2 {
+            profile.bodyFont = "\"\(googleFamilies[1])\", -apple-system, BlinkMacSystemFont, sans-serif"
+        } else if let firstGF = googleFamilies.first {
+            profile.bodyFont = "\"\(firstGF)\", -apple-system, BlinkMacSystemFont, sans-serif"
+        }
+
+        // 5. Article Body Font Size & Max Width
+        if let pxMatch = firstRegexCapture(in: combinedCSS, pattern: #"(?:\.entry-content|\.post-content|article\s+p|body)\s*\{[^\}]{0,300}?font-size\s*:\s*(\d{2})(?:\.\d+)?px"#),
+           let px = Int(pxMatch), (15...22).contains(px) {
+            profile.bodyFontSizePx = px
+        }
+        if let wMatch = firstRegexCapture(in: combinedCSS, pattern: #"(?:\.entry-content|\.post-content|\.article-body|\.single-post)\s*\{[^\}]{0,300}?max-width\s*:\s*(\d{3,4})px"#),
+           let w = Int(wMatch), (620...920).contains(w) {
+            profile.contentMaxWidthPx = w
+        }
+
+        profile.fetchedAt = Date()
+        return profile
+    }
+
+    private static func extractGoogleFontLinks(from html: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: #"<link[^>]+href=['"](https://fonts\.googleapis\.com/css2?\?[^'"]+)['"]"#, options: [.caseInsensitive]) else {
+            return []
+        }
+        let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
+        var urls: [String] = []
+        for m in matches {
+            if let r = Range(m.range(at: 1), in: html) {
+                let decoded = EditorialHTMLConverter.decodeEntities(String(html[r]))
+                if !urls.contains(decoded) { urls.append(decoded) }
+            }
+        }
+        return Array(urls.prefix(4))
+    }
+
+    private static func extractGoogleFontFamilies(from links: [String]) -> [String] {
+        var families: [String] = []
+        guard let regex = try? NSRegularExpression(pattern: #"family=([^&:]+)"#, options: []) else { return [] }
+        for link in links {
+            for m in regex.matches(in: link, range: NSRange(link.startIndex..., in: link)) {
+                if let r = Range(m.range(at: 1), in: link) {
+                    let name = String(link[r]).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? String(link[r])
+                    let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty && !families.contains(clean) { families.append(clean) }
+                }
+            }
+        }
+        return families
+    }
+
+    private static func extractInlineStyles(from html: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"(?is)<style[^>]*>(.*?)</style>"#, options: []) else { return "" }
+        return regex.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap {
+            Range($0.range(at: 1), in: html).map { String(html[$0]) }
+        }.joined(separator: "\n")
+    }
+
+    private static func extractThemeStylesheetURLs(from html: String, baseURL: URL) -> [URL] {
+        guard let regex = try? NSRegularExpression(pattern: #"<link[^>]+rel=['"]stylesheet['"][^>]+href=['"]([^'"]+/wp-content/themes/[^'"]+\.css[^'"]*)['"]"#, options: [.caseInsensitive]) else {
+            return []
+        }
+        var results: [URL] = []
+        for m in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+            if let r = Range(m.range(at: 1), in: html) {
+                let href = EditorialHTMLConverter.decodeEntities(String(html[r]))
+                if let resolved = URL(string: href, relativeTo: baseURL)?.absoluteURL, !results.contains(resolved) {
+                    results.append(resolved)
+                }
+            }
+        }
+        return results
+    }
+
+    private static func firstRegexCapture(in text: String, pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              match.numberOfRanges > 1,
+              let r = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func firstHexColor(in text: String, patterns: [String]) -> String? {
+        for p in patterns {
+            if let raw = firstRegexCapture(in: text, pattern: p), let normalized = normalizeHex(raw) {
+                return normalized
+            }
+        }
+        return nil
+    }
+
+    private static func firstFontFamily(in text: String, patterns: [String]) -> String? {
+        for p in patterns {
+            if let raw = firstRegexCapture(in: text, pattern: p) {
+                let cleaned = raw.replacingOccurrences(of: "!important", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty && !cleaned.lowercased().hasPrefix("var(") && cleaned.count <= 140 {
+                    return cleaned
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func normalizeHex(_ raw: String) -> String? {
+        let hex = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+        if hex.count == 3 {
+            let chars = Array(hex)
+            return "#\(chars[0])\(chars[0])\(chars[1])\(chars[1])\(chars[2])\(chars[2])".uppercased()
+        }
+        if hex.count == 6, UInt32(hex, radix: 16) != nil {
+            return "#\(hex.uppercased())"
+        }
+        return nil
+    }
+
+    private static func rgbComponents(hex: String) -> (Double, Double, Double) {
+        let clean = hex.replacingOccurrences(of: "#", with: "")
+        guard let val = UInt32(clean, radix: 16) else { return (1, 1, 1) }
+        return (Double((val >> 16) & 0xFF) / 255.0, Double((val >> 8) & 0xFF) / 255.0, Double(val & 0xFF) / 255.0)
+    }
+
+    private static func isColorDark(hex: String) -> Bool {
+        let (r, g, b) = rgbComponents(hex: hex)
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return luminance < 0.42
+    }
+
+    private static func isNearGrayscale(hex: String) -> Bool {
+        let (r, g, b) = rgbComponents(hex: hex)
+        let spread = max(r, g, b) - min(r, g, b)
+        return spread < 0.14
+    }
+
     private static func validateHTTP(_ response: URLResponse, data: Data) throws {
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

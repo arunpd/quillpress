@@ -23,8 +23,11 @@ public final class AppState {
     public var activeProUpgradeTopic: ProFeatureTopic? = nil
     public var triggerEditorRevision: Int = 0
 
-    // Open-Core Goodwill Preference & OTA Updates
+    // Open-Core Goodwill Preference, Featured Image Waterfall, Live Blog Theme & OTA Updates
     public var showProFeaturePreviews: Bool = true
+    public var featuredImageStrategy: FeaturedImageStrategy = .autoWaterfall
+    public var mirrorBlogThemeInEditor: Bool = false
+    public var isSyncingBlogTheme: Bool = false
     public var availableUpdate: AppUpdateInfo? = nil
     public var isCheckingUpdates: Bool = false
     public var lastUpdateCheckNote: String? = nil
@@ -247,6 +250,8 @@ public final class AppState {
         houseStylePrompt = saved.houseStylePrompt.isEmpty ? AIService.defaultHouseStyle : saved.houseStylePrompt
         studioTheme = saved.studioTheme
         showProFeaturePreviews = saved.showProFeaturePreviews
+        featuredImageStrategy = saved.featuredImageStrategy
+        mirrorBlogThemeInEditor = saved.mirrorBlogThemeInEditor
         selectedDraftId = activeDraftsList.first?.id
     }
 
@@ -319,7 +324,9 @@ public final class AppState {
             useWebGrounding: useWebGrounding,
             houseStylePrompt: houseStylePrompt,
             studioTheme: studioTheme,
-            showProFeaturePreviews: showProFeaturePreviews
+            showProFeaturePreviews: showProFeaturePreviews,
+            featuredImageStrategy: featuredImageStrategy,
+            mirrorBlogThemeInEditor: mirrorBlogThemeInEditor
         )
         let targetURL = stateFileURL
         Task.detached(priority: .utility) {
@@ -590,6 +597,13 @@ public final class AppState {
             let sourceHost = URL(string: trimmedURL)?.host ?? (trimmedNotes.isEmpty ? "AI Brief" : "Pasted Notes")
             applyGenerated(generated, toDraftId: resolvedId, sourceURL: trimmedURL, sourceName: sourceHost, remoteOG: extracted?.ogImageURL)
 
+            // Run 3-tier smart featured image waterfall (Source -> Blog Library -> AI Cover)
+            await resolveFeaturedImageWaterfall(
+                forDraftId: resolvedId,
+                strategy: featuredImageStrategy,
+                sourceOGURL: extracted?.ogImageURL
+            )
+
             if publishNow {
                 await publishDraft(id: resolvedId, targetWPStatus: "publish", scheduledDate: nil)
             } else {
@@ -623,6 +637,11 @@ public final class AppState {
 
             let targetId = createNewStory()
             applyGenerated(generated, toDraftId: targetId, sourceURL: normalizedSourceURL(item.link), sourceName: item.feedName, remoteOG: extracted?.ogImageURL)
+            await resolveFeaturedImageWaterfall(
+                forDraftId: targetId,
+                strategy: featuredImageStrategy,
+                sourceOGURL: extracted?.ogImageURL
+            )
             if let wIdx = wireItems.firstIndex(where: { $0.link == item.link }) {
                 wireItems[wIdx].state = .drafted
             }
@@ -699,7 +718,7 @@ public final class AppState {
         drafts[idx].title = gen.headline
         drafts[idx].slug = EditorialHTMLConverter.slugify(gen.slug.isEmpty ? gen.headline : gen.slug)
         drafts[idx].excerpt = gen.excerpt
-        drafts[idx].htmlBody = gen.htmlBody
+        drafts[idx].htmlBody = appendSourceCreditIfNeeded(to: gen.htmlBody, sourceURL: sourceURL, sourceName: sourceName)
         drafts[idx].keyTakeaways = gen.keyTakeaways.joined(separator: "\n")
         drafts[idx].spotlightFact = gen.spotlightFact
         drafts[idx].metaDescription = gen.metaDescription
@@ -708,13 +727,279 @@ public final class AppState {
         drafts[idx].aiProviderUsed = selectedModel
         drafts[idx].status = drafts[idx].remoteWPId == nil ? .aiDraft : drafts[idx].status
         if drafts[idx].featuredImageAlt.isEmpty { drafts[idx].featuredImageAlt = gen.imageAltText }
-        if drafts[idx].remoteFeaturedImageURL == nil, let remoteOG { drafts[idx].remoteFeaturedImageURL = remoteOG }
+        if (featuredImageStrategy == .autoWaterfall || featuredImageStrategy == .sourceOnly),
+           drafts[idx].remoteFeaturedImageURL == nil,
+           let remoteOG, !remoteOG.isEmpty {
+            drafts[idx].remoteFeaturedImageURL = remoteOG
+            drafts[idx].featuredImageOrigin = "Source Article"
+        }
         if let cat = categories.first(where: { $0.name.localizedCaseInsensitiveCompare(gen.suggestedCategory) == .orderedSame || $0.slug.localizedCaseInsensitiveCompare(gen.suggestedCategory) == .orderedSame }) {
             drafts[idx].categoryIds = [cat.id]
         }
         drafts[idx].updatedAt = Date()
         triggerEditorRevision += 1
         saveStateImmediately()
+    }
+
+    /// Appends a clean, idempotent editorial Source link at the bottom of articles drafted from a source URL.
+    private func appendSourceCreditIfNeeded(to htmlBody: String, sourceURL: String, sourceName: String) -> String {
+        let trimmed = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed), let host = url.host, !host.isEmpty else {
+            return htmlBody
+        }
+        if htmlBody.localizedCaseInsensitiveContains(trimmed) || htmlBody.localizedCaseInsensitiveContains("qp-source-credit") {
+            return htmlBody
+        }
+        let displayLabel = sourceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? host.replacingOccurrences(of: "www.", with: "")
+            : sourceName.replacingOccurrences(of: "www.", with: "")
+        let escapedURL = EditorialHTMLConverter.escapeHTML(trimmed)
+        let escapedLabel = EditorialHTMLConverter.escapeHTML(displayLabel)
+        let creditHTML = "\n<p class=\"qp-source-credit\"><em>Source: <a href=\"\(escapedURL)\" target=\"_blank\" rel=\"noopener\">\(escapedLabel)</a></em></p>"
+        return htmlBody + creditHTML
+    }
+
+    // MARK: - 3-Tier Smart Featured Image Waterfall (Source → Blog Library → AI Cover)
+
+    public func resolveFeaturedImageWaterfall(
+        forDraftId draftId: UUID,
+        strategy: FeaturedImageStrategy,
+        sourceOGURL: String? = nil
+    ) async {
+        guard strategy != .none, let snapshot = draft(for: draftId) else { return }
+
+        // Tier 1: Source Article Image
+        if strategy == .autoWaterfall || strategy == .sourceOnly {
+            let candidate = (sourceOGURL ?? snapshot.remoteFeaturedImageURL)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !candidate.isEmpty, candidate.lowercased().hasPrefix("http") {
+                mutateDraft(id: draftId, saveImmediately: true) { d in
+                    d.remoteFeaturedImageURL = candidate
+                    d.featuredImageLocalPath = nil
+                    d.featuredMediaId = nil
+                    d.featuredImageOrigin = "Source Article"
+                }
+                return
+            }
+            if strategy == .sourceOnly { return }
+        }
+
+        // Tier 2: Matching Image from Connected WordPress Blog's Media Library
+        if strategy == .autoWaterfall || strategy == .blogLibrary, let site = activeSite {
+            setBusy("Finding cover image...", step: "Searching \(site.name) media library")
+            let catName = categories.first(where: { snapshot.categoryIds.contains($0.id) })?.name
+            let pass = currentWPPassword(for: site)
+            if let match = await WordPressService.findBestRelatedMedia(
+                title: snapshot.title,
+                category: catName,
+                site: site,
+                appPassword: pass.isEmpty ? nil : pass
+            ) {
+                mutateDraft(id: draftId, saveImmediately: true) { d in
+                    d.featuredMediaId = match.id
+                    d.remoteFeaturedImageURL = match.sourceURL
+                    d.featuredImageLocalPath = nil
+                    if d.featuredImageAlt.isEmpty && !match.altText.isEmpty {
+                        d.featuredImageAlt = match.altText
+                    }
+                    d.featuredImageOrigin = "Blog Media Library"
+                }
+                return
+            }
+            if strategy == .blogLibrary { return }
+        }
+
+        // Tier 3: Generate Unique Editorial Cover Image with AI
+        if strategy == .autoWaterfall || strategy == .aiGenerate {
+            setBusy("Generating unique cover image...", step: "Creating 16:9 editorial artwork")
+            if let result = try? await AIService.generateEditorialCoverImage(
+                headline: snapshot.title,
+                excerpt: snapshot.excerpt,
+                altHint: snapshot.featuredImageAlt,
+                preferredProvider: selectedProvider
+            ), let savedPath = saveGeneratedCoverImage(result.data, draftId: draftId) {
+                mutateDraft(id: draftId, saveImmediately: true) { d in
+                    d.featuredImageLocalPath = savedPath
+                    d.remoteFeaturedImageURL = nil
+                    d.featuredMediaId = nil
+                    d.featuredImageOrigin = "AI Generated (\(result.providerLabel))"
+                }
+            }
+        }
+    }
+
+    public func generateAICoverForDraft(id draftId: UUID) async {
+        guard let snapshot = draft(for: draftId) else { return }
+        setBusy("Generating unique cover image...", step: "Creating 16:9 editorial artwork with AI")
+        defer { clearBusy() }
+        do {
+            let result = try await AIService.generateEditorialCoverImage(
+                headline: snapshot.title.isEmpty ? "Modern editorial story" : snapshot.title,
+                excerpt: snapshot.excerpt,
+                altHint: snapshot.featuredImageAlt,
+                preferredProvider: selectedProvider
+            )
+            guard let savedPath = saveGeneratedCoverImage(result.data, draftId: draftId) else {
+                throw NSError(domain: "QuillPress.Media", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not save generated cover image to disk."])
+            }
+            mutateDraft(id: draftId, saveImmediately: true) { d in
+                d.featuredImageLocalPath = savedPath
+                d.remoteFeaturedImageURL = nil
+                d.featuredMediaId = nil
+                d.featuredImageOrigin = "AI Generated (\(result.providerLabel))"
+            }
+            showToast("Generated unique cover image via \(result.providerLabel)")
+        } catch {
+            errorToast = error.localizedDescription
+        }
+    }
+
+    public func findBlogMediaCoverForDraft(id draftId: UUID) async {
+        guard let snapshot = draft(for: draftId) else { return }
+        guard let site = activeSite else {
+            errorToast = "Connect a WordPress blog first to search its media library."
+            return
+        }
+        setBusy("Searching blog media...", step: "Looking for related photos on \(site.name)")
+        defer { clearBusy() }
+        let catName = categories.first(where: { snapshot.categoryIds.contains($0.id) })?.name
+        let pass = currentWPPassword(for: site)
+        if let match = await WordPressService.findBestRelatedMedia(
+            title: snapshot.title,
+            category: catName,
+            site: site,
+            appPassword: pass.isEmpty ? nil : pass
+        ) {
+            applyBlogMediaItem(match, toDraftId: draftId)
+            showToast("Matched cover image from \(site.name) media library")
+        } else {
+            errorToast = "No matching image found in \(site.name) media library. Try browsing all media or generating an AI cover."
+        }
+    }
+
+    public func fetchSourceImageCoverForDraft(id draftId: UUID) async {
+        guard let snapshot = draft(for: draftId), !snapshot.sourceURL.trimmingCharacters(in: .whitespaces).isEmpty else {
+            errorToast = "This draft doesn't have a source URL attached."
+            return
+        }
+        setBusy("Fetching source image...", step: "Checking \(snapshot.sourceName)")
+        defer { clearBusy() }
+        do {
+            let extracted = try await StudioExtensionRegistry.shared.provider.extractArticle(from: snapshot.sourceURL)
+            if let og = extracted.ogImageURL, !og.isEmpty {
+                mutateDraft(id: draftId, saveImmediately: true) { d in
+                    d.remoteFeaturedImageURL = og
+                    d.featuredImageLocalPath = nil
+                    d.featuredMediaId = nil
+                    d.featuredImageOrigin = "Source Article"
+                }
+                showToast("Loaded featured image from source article")
+            } else {
+                errorToast = "No cover image found on the source page. Try Blog Media Library or AI Cover."
+            }
+        } catch {
+            errorToast = error.localizedDescription
+        }
+    }
+
+    public func applyBlogMediaItem(_ item: WPMediaItem, toDraftId draftId: UUID) {
+        mutateDraft(id: draftId, saveImmediately: true) { d in
+            d.featuredMediaId = item.id
+            d.remoteFeaturedImageURL = item.sourceURL
+            d.featuredImageLocalPath = nil
+            if d.featuredImageAlt.isEmpty && !item.altText.isEmpty {
+                d.featuredImageAlt = item.altText
+            }
+            d.featuredImageOrigin = "Blog Media Library"
+        }
+    }
+
+    public func searchActiveBlogMedia(query: String) async -> [WPMediaItem] {
+        guard let site = activeSite else { return [] }
+        let pass = currentWPPassword(for: site)
+        return await WordPressService.searchMedia(
+            query: query,
+            site: site,
+            appPassword: pass.isEmpty ? nil : pass,
+            perPage: 20
+        )
+    }
+
+    private func saveGeneratedCoverImage(_ rawData: Data, draftId: UUID) -> String? {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = appSupport
+            .appendingPathComponent("QuillPress", isDirectory: true)
+            .appendingPathComponent("GeneratedCovers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let jpegData = WordPressService.compressToJPEG(data: rawData, maxWidth: 1600) ?? rawData
+        let fileURL = dir.appendingPathComponent("\(draftId.uuidString)-\(Int(Date().timeIntervalSince1970)).jpg")
+        do {
+            try jpegData.write(to: fileURL, options: .atomic)
+            return fileURL.path
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Live Blog Theme Mirroring
+
+    public func syncActiveBlogTheme(silent: Bool = false) async {
+        guard let site = activeSite else { return }
+        guard !isSyncingBlogTheme else { return }
+        isSyncingBlogTheme = true
+        defer { isSyncingBlogTheme = false }
+        let profile = await WordPressService.fetchBlogThemeProfile(site: site)
+        if let idx = sites.firstIndex(where: { $0.id == site.id }) {
+            sites[idx].blogTheme = profile
+            saveStateImmediately()
+            if !silent {
+                showToast("Synced live theme styles from \(site.name)")
+            }
+        }
+    }
+
+    public func toggleMirrorBlogTheme() {
+        mirrorBlogThemeInEditor.toggle()
+        saveStateImmediately()
+        if mirrorBlogThemeInEditor, let site = activeSite, site.blogTheme == nil {
+            Task { await syncActiveBlogTheme(silent: false) }
+        }
+    }
+
+    // MARK: - AI Short Summary Block Inserter
+
+    public func generateAIShortSummaryHTML(for draftId: UUID) async -> String? {
+        guard let snapshot = draft(for: draftId) else { return nil }
+        guard snapshot.wordCount >= 30 else {
+            errorToast = "Write a few sentences first so AI can summarize your article."
+            return nil
+        }
+        setBusy("Writing short summary...", step: "\(selectedModel) is distilling your story into a TL;DR box")
+        defer { clearBusy() }
+        do {
+            let res = try await AIService.generateShortSummary(
+                title: snapshot.title,
+                htmlBody: snapshot.htmlBody,
+                config: currentAIConfig(overrideGrounding: false)
+            )
+            // Also populate Key Takeaways metadata if empty (boosts AEO score immediately!)
+            if snapshot.keyTakeaways.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !res.bullets.isEmpty {
+                mutateDraft(id: draftId, saveImmediately: false) { d in
+                    d.keyTakeaways = res.bullets.joined(separator: "\n")
+                }
+            }
+            let bulletsHTML = res.bullets.isEmpty
+                ? ""
+                : "<ul>" + res.bullets.map { "<li>\(EditorialHTMLConverter.escapeHTML($0))</li>" }.joined() + "</ul>"
+            let html = """
+            <div class="qp-summary-box" data-qp-block="summary"><div class="qp-block-label">TL;DR &middot; SHORT SUMMARY</div><p>\(EditorialHTMLConverter.escapeHTML(res.summary))</p>\(bulletsHTML)</div>
+            """
+            showToast("Inserted AI Short Summary box")
+            return html
+        } catch {
+            errorToast = error.localizedDescription
+            return nil
+        }
     }
 
     // MARK: - News Wire
@@ -754,8 +1039,12 @@ public final class AppState {
         do {
             async let catsTask = WordPressService.fetchCategories(site: site)
             async let postsTask = WordPressService.fetchPosts(site: site, appPassword: pass, perPage: 25)
-            let (cats, remotePosts) = try await (catsTask, postsTask)
+            async let themeTask = WordPressService.fetchBlogThemeProfile(site: site)
+            let (cats, remotePosts, themeProfile) = try await (catsTask, postsTask, themeTask)
             categoriesBySite[site.id.uuidString] = cats
+            if let sIdx = sites.firstIndex(where: { $0.id == site.id }) {
+                sites[sIdx].blogTheme = themeProfile
+            }
 
             let existingRemoteIds = Set(drafts.filter { $0.siteId == site.id }.compactMap(\.remoteWPId))
             for post in remotePosts {

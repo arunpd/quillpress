@@ -39,6 +39,19 @@ struct CommandPaletteView: View {
             PaletteCommand(title: "Strip All Em-Dashes Instantly", subtitle: "Deterministic human-voice punctuation cleanup", icon: "scissors", shortcut: "") {
                 state.stripAllLongDashesInSelected()
             },
+            PaletteCommand(title: state.mirrorBlogThemeInEditor ? "Disable Live Blog Theme Look" : "Preview Live Blog Theme in Editor", subtitle: "Mirror your connected WordPress blog's live fonts and colors while editing", icon: "paintbrush.pointed", shortcut: "") {
+                withAnimation(.easeInOut(duration: 0.2)) { state.toggleMirrorBlogTheme() }
+            },
+            PaletteCommand(title: "Generate Unique AI Cover Image", subtitle: "Create a 16:9 editorial cover image for the current story", icon: "photo.badge.plus", shortcut: "") {
+                if let id = state.selectedDraftId {
+                    Task { await state.generateAICoverForDraft(id: id) }
+                }
+            },
+            PaletteCommand(title: "Match Cover from Blog Media Library", subtitle: "Find a related image already uploaded to your WordPress blog", icon: "photo.on.rectangle", shortcut: "") {
+                if let id = state.selectedDraftId {
+                    Task { await state.findBlogMediaCoverForDraft(id: id) }
+                }
+            },
             PaletteCommand(title: "Sync WordPress Categories & Posts", subtitle: "Refresh active blog data", icon: "arrow.triangle.2.circlepath", shortcut: "⌘R") {
                 Task { await state.syncWordPress() }
             },

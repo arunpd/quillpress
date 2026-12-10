@@ -85,6 +85,26 @@ struct BriefGeneratorSheetView: View {
                         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                 }
 
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("FEATURED COVER IMAGE STRATEGY")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(0.7)
+                        .foregroundStyle(palette.inkMuted)
+                    Picker("Featured Image", selection: Binding(
+                        get: { state.featuredImageStrategy },
+                        set: { newVal in
+                            state.featuredImageStrategy = newVal
+                            state.saveState()
+                        }
+                    )) {
+                        ForEach(FeaturedImageStrategy.allCases) { strat in
+                            Text(strat.rawValue).tag(strat)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                }
+
                 if StudioExtensionRegistry.shared.has(.urgentAutoPublish) {
                     Toggle(isOn: $urgentPublish) {
                         HStack(spacing: 6) {
@@ -120,7 +140,7 @@ struct BriefGeneratorSheetView: View {
             .padding(.vertical, 14)
             .background(palette.sidebarBg)
         }
-        .frame(width: 560, height: 470)
+        .frame(width: 560, height: 530)
         .preferredColorScheme(state.studioTheme.colorScheme)
     }
 }

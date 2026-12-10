@@ -546,4 +546,191 @@ public enum AIService {
             imageAltText: EditorialHTMLConverter.stripLongDashes(decoded.imageAltText)
         )
     }
+
+    // MARK: - AI Short Summary / TL;DR Generator (For In-Editor Summary Box)
+
+    public static func generateShortSummary(title: String, htmlBody: String, config: AIRequestConfig) async throws -> (summary: String, bullets: [String]) {
+        let plain = String(EditorialHTMLConverter.stripHTML(htmlBody).prefix(9000))
+        let prompt = """
+        Summarize the following article into a crisp editorial TL;DR box for busy readers.
+        NEVER use em-dashes or en-dashes. Use concrete facts only.
+        Return ONLY raw JSON with this exact schema:
+        {
+          "summary": "2 crisp, factual sentences summarizing the core takeaway (max 45 words)",
+          "bullets": ["Sharp factual bullet 1", "Sharp factual bullet 2", "Sharp factual bullet 3"]
+        }
+
+        Headline: \(title)
+        Article Text:
+        \(plain)
+        """
+        let raw = try await complete(
+            systemPrompt: "You are a sharp newsroom copy editor. Return ONLY valid raw JSON with zero markdown fences and zero em-dashes.",
+            userPrompt: prompt,
+            config: config,
+            expectJSON: true
+        )
+        struct SummaryPayload: Decodable {
+            let summary: String
+            let bullets: [String]
+        }
+        guard let jsonStr = extractBalancedJSONObject(from: raw),
+              let data = jsonStr.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(SummaryPayload.self, from: data) else {
+            throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not parse AI summary response. Try again."])
+        }
+        return (
+            summary: EditorialHTMLConverter.stripLongDashes(decoded.summary),
+            bullets: decoded.bullets.map { EditorialHTMLConverter.stripLongDashes($0) }.filter { !$0.isEmpty }
+        )
+    }
+
+    // MARK: - AI Unique Editorial Cover Image Generator (Tier 3 Waterfall Fallback)
+
+    public static func generateEditorialCoverImage(
+        headline: String,
+        excerpt: String,
+        altHint: String,
+        preferredProvider: AIProvider
+    ) async throws -> (data: Data, providerLabel: String) {
+        let subject = [headline, excerpt, altHint]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: ". ")
+
+        let artPrompt = """
+        Create a clean, high-resolution, publication-grade 16:9 widescreen editorial cover photograph or modern magazine illustration for a digital news article.
+        Topic: \(String(subject.prefix(500)))
+        Art direction: Crisp editorial lighting, rich color depth, uncluttered focal composition suitable for a tech/business newsroom header.
+        STRICT RULES: Absolutely NO text, NO letters, NO logos, NO watermarks, and NO borders anywhere in the image.
+        """
+
+        let geminiKey = KeychainHelper.read(account: AIProvider.gemini.apiKeyKeychainAccount).trimmingCharacters(in: .whitespacesAndNewlines)
+        let openaiKey = KeychainHelper.read(account: AIProvider.openai.apiKeyKeychainAccount).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Respect active provider when it supports native image generation, otherwise gracefully fall back to whichever image key is saved in Keychain
+        var order: [AIProvider] = []
+        if preferredProvider == .openai {
+            if !openaiKey.isEmpty { order.append(.openai) }
+            if !geminiKey.isEmpty { order.append(.gemini) }
+        } else {
+            if !geminiKey.isEmpty { order.append(.gemini) }
+            if !openaiKey.isEmpty { order.append(.openai) }
+        }
+
+        guard !order.isEmpty else {
+            throw NSError(
+                domain: "QuillPress.AI",
+                code: 401,
+                userInfo: [NSLocalizedDescriptionKey: "Add a Google Gemini or OpenAI API key in Preferences → AI & OAuth to generate unique AI cover images."]
+            )
+        }
+
+        var lastError: Error?
+        for provider in order {
+            do {
+                if provider == .gemini {
+                    let imgData = try await generateCoverViaGemini(prompt: artPrompt, apiKey: geminiKey)
+                    return (imgData, "Gemini AI")
+                } else if provider == .openai {
+                    let imgData = try await generateCoverViaOpenAI(prompt: artPrompt, apiKey: openaiKey)
+                    return (imgData, "OpenAI Image")
+                }
+            } catch {
+                lastError = error
+            }
+        }
+
+        throw lastError ?? NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not generate an AI cover image."])
+    }
+
+    private static func generateCoverViaGemini(prompt: String, apiKey: String) async throws -> Data {
+        // 1. Try Gemini native image generation (`gemini-2.5-flash-image`)
+        if let url = try? buildURL(
+            "https://generativelanguage.googleapis.com",
+            path: "/v1beta/models/gemini-2.5-flash-image:generateContent",
+            queryItems: [URLQueryItem(name: "key", value: apiKey)],
+            errorMessage: "Invalid Gemini image endpoint."
+        ) {
+            var req = URLRequest(url: url, timeoutInterval: 60)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: [
+                "contents": [["parts": [["text": prompt]]]],
+                "generationConfig": [
+                    "responseModalities": ["IMAGE"]
+                ]
+            ])
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let candidates = json["candidates"] as? [[String: Any]],
+               let content = candidates.first?["content"] as? [String: Any],
+               let parts = content["parts"] as? [[String: Any]] {
+                for part in parts {
+                    if let inline = part["inlineData"] as? [String: Any],
+                       let b64 = inline["data"] as? String,
+                       let imgData = Data(base64Encoded: b64) {
+                        return imgData
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback to Imagen 3 (`imagen-3.0-generate-002:predict`)
+        let url = try buildURL(
+            "https://generativelanguage.googleapis.com",
+            path: "/v1beta/models/imagen-3.0-generate-002:predict",
+            queryItems: [URLQueryItem(name: "key", value: apiKey)],
+            errorMessage: "Invalid Imagen endpoint."
+        )
+        var req = URLRequest(url: url, timeoutInterval: 60)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "instances": [["prompt": prompt]],
+            "parameters": ["sampleCount": 1, "aspectRatio": "16:9"]
+        ])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+            throw NSError(domain: "QuillPress.AI", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Gemini Image API returned HTTP \(http.statusCode)."])
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let preds = json["predictions"] as? [[String: Any]],
+              let b64 = preds.first?["bytesBase64Encoded"] as? String,
+              let imgData = Data(base64Encoded: b64) else {
+            throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "Gemini did not return an image payload."])
+        }
+        return imgData
+    }
+
+    private static func generateCoverViaOpenAI(prompt: String, apiKey: String) async throws -> Data {
+        let url = try buildURL("https://api.openai.com", path: "/v1/images/generations", errorMessage: "Invalid OpenAI image endpoint.")
+        for (model, size) in [("gpt-image-1", "1536x1024"), ("dall-e-3", "1792x1024")] {
+            var req = URLRequest(url: url, timeoutInterval: 75)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            var body: [String: Any] = ["model": model, "prompt": prompt, "n": 1, "size": size]
+            if model == "dall-e-3" {
+                body["response_format"] = "b64_json"
+            }
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let arr = json["data"] as? [[String: Any]],
+                  let first = arr.first else {
+                continue
+            }
+            if let b64 = first["b64_json"] as? String, let imgData = Data(base64Encoded: b64) {
+                return imgData
+            }
+            if let urlStr = first["url"] as? String, let imgURL = URL(string: urlStr),
+               let (imgData, _) = try? await URLSession.shared.data(from: imgURL) {
+                return imgData
+            }
+        }
+        throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "OpenAI image generation did not succeed."])
+    }
 }

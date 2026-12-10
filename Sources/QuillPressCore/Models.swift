@@ -142,6 +142,92 @@ public enum AIProvider: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum FeaturedImageStrategy: String, Codable, CaseIterable, Identifiable, Sendable {
+    case autoWaterfall = "Auto (Source → Blog → AI)"
+    case sourceOnly = "Source Article Image"
+    case blogLibrary = "Match Blog Media Library"
+    case aiGenerate = "Generate Unique AI Cover"
+    case none = "Manual Only"
+
+    public var id: String { rawValue }
+
+    public var shortLabel: String {
+        switch self {
+        case .autoWaterfall: return "Auto Cover"
+        case .sourceOnly: return "Source Image"
+        case .blogLibrary: return "Blog Library"
+        case .aiGenerate: return "AI Cover"
+        case .none: return "No Auto Cover"
+        }
+    }
+}
+
+public struct WPMediaItem: Identifiable, Codable, Equatable, Sendable {
+    public let id: Int
+    public let title: String
+    public let altText: String
+    public let sourceURL: String
+    public let thumbnailURL: String
+    public let width: Int?
+    public let height: Int?
+}
+
+/// Extracted live visual design tokens from a connected WordPress blog so the WYSIWYG editor mirrors the published theme.
+public struct BlogThemeProfile: Codable, Equatable, Sendable {
+    public var siteName: String
+    public var backgroundHex: String
+    public var surfaceHex: String
+    public var inkHex: String
+    public var secondaryHex: String
+    public var mutedHex: String
+    public var accentHex: String
+    public var borderHex: String
+    public var headingFont: String
+    public var bodyFont: String
+    public var bodyFontSizePx: Int
+    public var lineHeight: Double
+    public var contentMaxWidthPx: Int
+    public var googleFontLinks: [String]
+    public var isDark: Bool
+    public var fetchedAt: Date
+
+    public init(
+        siteName: String,
+        backgroundHex: String = "#FFFFFF",
+        surfaceHex: String = "#F6F7F9",
+        inkHex: String = "#18181B",
+        secondaryHex: String = "#4B5563",
+        mutedHex: String = "#6B7280",
+        accentHex: String = "#C43B2B",
+        borderHex: String = "#E5E7EB",
+        headingFont: String = "\"Newsreader\", Georgia, serif",
+        bodyFont: String = "\"Inter\", -apple-system, BlinkMacSystemFont, sans-serif",
+        bodyFontSizePx: Int = 17,
+        lineHeight: Double = 1.75,
+        contentMaxWidthPx: Int = 740,
+        googleFontLinks: [String] = [],
+        isDark: Bool = false,
+        fetchedAt: Date = Date()
+    ) {
+        self.siteName = siteName
+        self.backgroundHex = backgroundHex
+        self.surfaceHex = surfaceHex
+        self.inkHex = inkHex
+        self.secondaryHex = secondaryHex
+        self.mutedHex = mutedHex
+        self.accentHex = accentHex
+        self.borderHex = borderHex
+        self.headingFont = headingFont
+        self.bodyFont = bodyFont
+        self.bodyFontSizePx = bodyFontSizePx
+        self.lineHeight = lineHeight
+        self.contentMaxWidthPx = contentMaxWidthPx
+        self.googleFontLinks = googleFontLinks
+        self.isDark = isDark
+        self.fetchedAt = fetchedAt
+    }
+}
+
 public struct WPSiteConfig: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID = UUID()
     public var name: String
@@ -151,8 +237,9 @@ public struct WPSiteConfig: Identifiable, Codable, Equatable, Sendable {
     public var authorRole: String = ""
     public var iconURL: String? = nil
     public var supportsDirectLogin: Bool = false
+    public var blogTheme: BlogThemeProfile? = nil
 
-    public init(id: UUID = UUID(), name: String, baseURL: String, username: String, authorDisplayName: String = "", authorRole: String = "", iconURL: String? = nil, supportsDirectLogin: Bool = false) {
+    public init(id: UUID = UUID(), name: String, baseURL: String, username: String, authorDisplayName: String = "", authorRole: String = "", iconURL: String? = nil, supportsDirectLogin: Bool = false, blogTheme: BlogThemeProfile? = nil) {
         self.id = id
         self.name = name
         self.baseURL = baseURL
@@ -161,6 +248,7 @@ public struct WPSiteConfig: Identifiable, Codable, Equatable, Sendable {
         self.authorRole = authorRole
         self.iconURL = iconURL
         self.supportsDirectLogin = supportsDirectLogin
+        self.blogTheme = blogTheme
     }
 
     public var normalizedBaseURL: String {
@@ -250,6 +338,7 @@ public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
     public var featuredImageAlt: String
     public var featuredMediaId: Int?
     public var remoteFeaturedImageURL: String?
+    public var featuredImageOrigin: String? = nil
     public var status: DraftStatus
     public var scheduledDate: Date?
     public var publishedURL: String?
@@ -628,6 +717,8 @@ struct PersistedStudioState: Codable {
     var houseStylePrompt: String = AIService.defaultHouseStyle
     var studioTheme: StudioTheme = .paper
     var showProFeaturePreviews: Bool = true
+    var featuredImageStrategy: FeaturedImageStrategy = .autoWaterfall
+    var mirrorBlogThemeInEditor: Bool = false
 
     init(
         sites: [WPSiteConfig],
@@ -645,7 +736,9 @@ struct PersistedStudioState: Codable {
         useWebGrounding: Bool,
         houseStylePrompt: String,
         studioTheme: StudioTheme,
-        showProFeaturePreviews: Bool = true
+        showProFeaturePreviews: Bool = true,
+        featuredImageStrategy: FeaturedImageStrategy = .autoWaterfall,
+        mirrorBlogThemeInEditor: Bool = false
     ) {
         self.sites = sites
         self.activeSiteId = activeSiteId
@@ -663,6 +756,8 @@ struct PersistedStudioState: Codable {
         self.houseStylePrompt = houseStylePrompt
         self.studioTheme = studioTheme
         self.showProFeaturePreviews = showProFeaturePreviews
+        self.featuredImageStrategy = featuredImageStrategy
+        self.mirrorBlogThemeInEditor = mirrorBlogThemeInEditor
     }
 
     init(from decoder: Decoder) throws {
@@ -683,5 +778,7 @@ struct PersistedStudioState: Codable {
         houseStylePrompt = (try? c.decodeIfPresent(String.self, forKey: .houseStylePrompt)) ?? AIService.defaultHouseStyle
         studioTheme = (try? c.decodeIfPresent(StudioTheme.self, forKey: .studioTheme)) ?? .paper
         showProFeaturePreviews = (try? c.decodeIfPresent(Bool.self, forKey: .showProFeaturePreviews)) ?? true
+        featuredImageStrategy = (try? c.decodeIfPresent(FeaturedImageStrategy.self, forKey: .featuredImageStrategy)) ?? .autoWaterfall
+        mirrorBlogThemeInEditor = (try? c.decodeIfPresent(Bool.self, forKey: .mirrorBlogThemeInEditor)) ?? false
     }
 }
