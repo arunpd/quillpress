@@ -85,24 +85,56 @@ struct BriefGeneratorSheetView: View {
                         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("FEATURED COVER IMAGE STRATEGY")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .tracking(0.7)
-                        .foregroundStyle(palette.inkMuted)
-                    Picker("Featured Image", selection: Binding(
-                        get: { state.featuredImageStrategy },
-                        set: { newVal in
-                            state.featuredImageStrategy = newVal
-                            state.saveState()
+                if StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("FEATURED COVER IMAGE STRATEGY")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .tracking(0.7)
+                            .foregroundStyle(palette.inkMuted)
+                        Picker("Featured Image", selection: Binding(
+                            get: { state.featuredImageStrategy },
+                            set: { newVal in
+                                state.featuredImageStrategy = newVal
+                                state.saveState()
+                            }
+                        )) {
+                            ForEach(FeaturedImageStrategy.allCases) { strat in
+                                Text(strat.rawValue).tag(strat)
+                            }
                         }
-                    )) {
-                        ForEach(FeaturedImageStrategy.allCases) { strat in
-                            Text(strat.rawValue).tag(strat)
-                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
+                } else if state.showProFeaturePreviews {
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            state.activeProUpgradeTopic = .smartCovers
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "photo.stack")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.accent)
+                            Text("Smart 3-Tier Auto Covers (Source → Blog Library → AI Cover)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.inkSecondary)
+                            Spacer()
+                            Text("PRO")
+                                .font(.system(size: 9, weight: .heavy))
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.accentSoft)
+                                .clipShape(Capsule())
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(palette.cardBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 if StudioExtensionRegistry.shared.has(.urgentAutoPublish) {

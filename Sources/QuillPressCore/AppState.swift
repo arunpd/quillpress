@@ -766,6 +766,7 @@ public final class AppState {
         strategy: FeaturedImageStrategy,
         sourceOGURL: String? = nil
     ) async {
+        guard StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) else { return }
         guard strategy != .none, let snapshot = draft(for: draftId) else { return }
 
         // Tier 1: Source Article Image
@@ -828,6 +829,10 @@ public final class AppState {
     }
 
     public func generateAICoverForDraft(id draftId: UUID) async {
+        guard StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) else {
+            activeProUpgradeTopic = .smartCovers
+            return
+        }
         guard let snapshot = draft(for: draftId) else { return }
         setBusy("Generating unique cover image...", step: "Creating 16:9 editorial artwork with AI")
         defer { clearBusy() }
@@ -959,6 +964,10 @@ public final class AppState {
     }
 
     public func toggleMirrorBlogTheme() {
+        guard StudioExtensionRegistry.shared.has(.liveBlogThemeMirror) else {
+            activeProUpgradeTopic = .blogThemeMirror
+            return
+        }
         mirrorBlogThemeInEditor.toggle()
         saveStateImmediately()
         if mirrorBlogThemeInEditor, let site = activeSite, site.blogTheme == nil {
@@ -969,6 +978,10 @@ public final class AppState {
     // MARK: - AI Short Summary Block Inserter
 
     public func generateAIShortSummaryHTML(for draftId: UUID) async -> String? {
+        guard StudioExtensionRegistry.shared.has(.aiEditorialAutomations) else {
+            activeProUpgradeTopic = .aiAutomations
+            return nil
+        }
         guard let snapshot = draft(for: draftId) else { return nil }
         guard snapshot.wordCount >= 30 else {
             errorToast = "Write a few sentences first so AI can summarize your article."

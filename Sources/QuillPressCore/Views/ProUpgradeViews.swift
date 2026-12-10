@@ -7,6 +7,9 @@ public enum ProFeatureTopic: String, Identifiable, Sendable {
     case urlExtractor
     case inlineCopilot
     case serpPreviews
+    case blogThemeMirror
+    case smartCovers
+    case aiAutomations
     case upgrade
 
     public var id: String { rawValue }
@@ -17,6 +20,9 @@ public enum ProFeatureTopic: String, Identifiable, Sendable {
         case .urlExtractor: return "core-url"
         case .inlineCopilot: return "core-copilot"
         case .serpPreviews: return "core-serp"
+        case .blogThemeMirror: return "core-blog-look"
+        case .smartCovers: return "core-smart-covers"
+        case .aiAutomations: return "core-ai-automations"
         case .upgrade: return "core-upgrade"
         }
     }
@@ -27,6 +33,9 @@ public enum ProFeatureTopic: String, Identifiable, Sendable {
         case .urlExtractor: return "QUILLPRESS PRO · 3-TIER URL EXTRACTOR"
         case .inlineCopilot: return "QUILLPRESS PRO · INLINE AI COPILOT"
         case .serpPreviews: return "QUILLPRESS PRO · LIVE SERP & SOCIAL CARDS"
+        case .blogThemeMirror: return "QUILLPRESS PRO · LIVE BLOG THEME MIRROR"
+        case .smartCovers: return "QUILLPRESS PRO · SMART 3-TIER COVER WATERFALL"
+        case .aiAutomations: return "QUILLPRESS PRO · AI EDITORIAL AUTOMATIONS"
         case .upgrade: return "QUILLPRESS PRO STUDIO · ONE-TIME LICENSE"
         }
     }
@@ -37,6 +46,9 @@ public enum ProFeatureTopic: String, Identifiable, Sendable {
         case .urlExtractor: return "Paste any article URL and extract clean source text automatically"
         case .inlineCopilot: return "Highlight any paragraph for inline human-voice rewrites"
         case .serpPreviews: return "Preview Google SERP, X & WhatsApp cards before publishing"
+        case .blogThemeMirror: return "Write inside your actual WordPress blog's live look & fonts"
+        case .smartCovers: return "Auto-fetch source covers, match blog photos, or generate unique AI art"
+        case .aiAutomations: return "Generate TL;DR summaries & Auto-Fix SEO/AEO/GEO in one click"
         case .upgrade: return "Upgrade to the full QuillPress Pro Studio"
         }
     }
@@ -51,6 +63,12 @@ public enum ProFeatureTopic: String, Identifiable, Sendable {
             return "Select any sentence inside the visual canvas to Humanize, Tighten, or Expand with a live inline diff bar — zero em-dashes, 100% your BYOK AI."
         case .serpPreviews:
             return "Inspect your exact Google Search snippet, X / LinkedIn preview card, and WhatsApp share metadata live inside Pre-Flight before hitting Publish."
+        case .blogThemeMirror:
+            return "Toggle Blog Look while writing to mirror your live WordPress site's Google Fonts, accent colors, column width, masthead, and byline directly in the WYSIWYG canvas."
+        case .smartCovers:
+            return "QuillPress Pro automatically pulls the source cover (with source link attribution), falls back to a related photo in your WordPress Media Library, or generates a unique 16:9 AI cover."
+        case .aiAutomations:
+            return "Insert an AI-distilled TL;DR Short Summary box at the top of any story and auto-fix missing SEO, AEO, and GEO checks in one click before publishing."
         case .upgrade:
             return "Pay once ($49 Solo for 2 Macs, or $149 Newsroom for 10 seats). All your WordPress blogs, drafts, themes, and AI keys carry over automatically."
         }

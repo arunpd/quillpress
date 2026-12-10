@@ -36,10 +36,14 @@ struct EditorStudioView: View {
     private var draft: ArticleDraft { state.draft(for: draftId) ?? ArticleDraft.empty(siteId: state.activeSite?.id) }
     private var binding: Binding<ArticleDraft> { state.draftBinding(for: draftId) }
 
-    /// Active live WordPress blog theme when the writer toggles "Blog Look" on.
+    /// Active live WordPress blog theme when the writer toggles "Blog Look" on (Pro capability).
     private var activeMirroredBlogTheme: BlogThemeProfile? {
-        guard state.mirrorBlogThemeInEditor else { return nil }
+        guard StudioExtensionRegistry.shared.has(.liveBlogThemeMirror), state.mirrorBlogThemeInEditor else { return nil }
         return state.activeSite?.blogTheme
+    }
+
+    private var isBlogLookActive: Bool {
+        StudioExtensionRegistry.shared.has(.liveBlogThemeMirror) && state.mirrorBlogThemeInEditor
     }
 
     private var canvasBgColor: Color {
@@ -93,7 +97,7 @@ struct EditorStudioView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         // Live WordPress Blog Masthead when "Blog Look" mirroring is enabled
-                        if let site = state.activeSite, state.mirrorBlogThemeInEditor {
+                        if let site = state.activeSite, isBlogLookActive {
                             liveBlogMasthead(site: site, theme: activeMirroredBlogTheme)
                         }
 
@@ -166,7 +170,7 @@ struct EditorStudioView: View {
                             }
 
                         // Authentic Author Byline Strip when Blog Look is active
-                        if let site = state.activeSite, state.mirrorBlogThemeInEditor {
+                        if let site = state.activeSite, isBlogLookActive {
                             liveBlogByline(site: site)
                         }
 
@@ -426,7 +430,9 @@ struct EditorStudioView: View {
                 .background(palette.elevatedBg.opacity(0.65))
                 .clipShape(Capsule())
 
-                if let site = state.activeSite {
+                if let site = state.activeSite,
+                   (StudioExtensionRegistry.shared.has(.liveBlogThemeMirror) || state.showProFeaturePreviews) {
+                    let hasBlogLook = StudioExtensionRegistry.shared.has(.liveBlogThemeMirror)
                     HStack(spacing: 4) {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) {
@@ -437,25 +443,36 @@ struct EditorStudioView: View {
                                 if state.isSyncingBlogTheme {
                                     ProgressView().controlSize(.mini)
                                 } else {
-                                    Image(systemName: state.mirrorBlogThemeInEditor ? "paintbrush.pointed.fill" : "paintbrush.pointed")
+                                    Image(systemName: isBlogLookActive ? "paintbrush.pointed.fill" : "paintbrush.pointed")
                                         .font(.system(size: 11))
                                 }
                                 Text("Blog Look")
                                     .font(.system(size: 11.5, weight: .semibold))
+                                if !hasBlogLook {
+                                    Text("PRO")
+                                        .font(.system(size: 8.5, weight: .heavy))
+                                        .foregroundStyle(palette.accent)
+                                        .padding(.horizontal, 4.5)
+                                        .padding(.vertical, 1)
+                                        .background(palette.accentSoft)
+                                        .clipShape(Capsule())
+                                }
                             }
-                            .foregroundStyle(state.mirrorBlogThemeInEditor ? Color.white : palette.inkSecondary)
+                            .foregroundStyle(isBlogLookActive ? Color.white : palette.inkSecondary)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
-                            .background(state.mirrorBlogThemeInEditor ? palette.accentFill : (hoveredTopControl == "bloglook" ? palette.elevatedBg : palette.elevatedBg.opacity(0.65)))
+                            .background(isBlogLookActive ? palette.accentFill : (hoveredTopControl == "bloglook" ? palette.elevatedBg : palette.elevatedBg.opacity(0.65)))
                             .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
                         .onHover { hoveredTopControl = $0 ? "bloglook" : nil }
-                        .help(state.mirrorBlogThemeInEditor
-                              ? "Mirroring \(site.name)'s live WordPress fonts & colors while editing. Click to return to Studio theme."
-                              : "Mirror \(site.name)'s live WordPress blog theme right inside the editor")
+                        .help(!hasBlogLook
+                              ? "QuillPress Pro: Mirror \(site.name)'s live WordPress fonts, colors & masthead while editing"
+                              : (isBlogLookActive
+                                 ? "Mirroring \(site.name)'s live WordPress fonts & colors while editing. Click to return to Studio theme."
+                                 : "Mirror \(site.name)'s live WordPress blog theme right inside the editor"))
 
-                        if state.mirrorBlogThemeInEditor {
+                        if isBlogLookActive {
                             Button {
                                 Task { await state.syncActiveBlogTheme(silent: false) }
                             } label: {
@@ -907,36 +924,53 @@ struct EditorStudioView: View {
                     .foregroundStyle(canvasInkMuted)
                     .padding(.trailing, 2)
 
-                // 1-Click AI Short Summary (TL;DR)
-                Button {
-                    guard !isGeneratingSummary else { return }
-                    isGeneratingSummary = true
-                    Task {
-                        if let html = await state.generateAIShortSummaryHTML(for: draftId) {
-                            pendingBlockInsert = EditorBlockInsertAction(blockType: "raw", customHTML: html, insertAtTop: true)
+                // 1-Click AI Short Summary (TL;DR) — Pro capability with tasteful Core nudge
+                if StudioExtensionRegistry.shared.has(.aiEditorialAutomations) || state.showProFeaturePreviews {
+                    let hasAIAuto = StudioExtensionRegistry.shared.has(.aiEditorialAutomations)
+                    Button {
+                        if !hasAIAuto {
+                            state.activeProUpgradeTopic = .aiAutomations
+                            return
                         }
-                        isGeneratingSummary = false
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        if isGeneratingSummary {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 10.5, weight: .semibold))
+                        guard !isGeneratingSummary else { return }
+                        isGeneratingSummary = true
+                        Task {
+                            if let html = await state.generateAIShortSummaryHTML(for: draftId) {
+                                pendingBlockInsert = EditorBlockInsertAction(blockType: "raw", customHTML: html, insertAtTop: true)
+                            }
+                            isGeneratingSummary = false
                         }
-                        Text("AI Summary")
-                            .font(.system(size: 11.5, weight: .semibold))
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isGeneratingSummary {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            Text("AI Summary")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            if !hasAIAuto {
+                                Text("PRO")
+                                    .font(.system(size: 8.5, weight: .heavy))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(canvasAccent.opacity(0.16))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .foregroundStyle(canvasAccent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(canvasAccent.opacity(0.11))
+                        .clipShape(Capsule())
                     }
-                    .foregroundStyle(canvasAccent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(canvasAccent.opacity(0.11))
-                    .clipShape(Capsule())
+                    .buttonStyle(.plain)
+                    .disabled(isGeneratingSummary || state.isBusy)
+                    .help(hasAIAuto
+                          ? "Generate a crisp TL;DR Short Summary box at the top of your article with AI"
+                          : "QuillPress Pro: Generate a 1-click AI Short Summary (TL;DR) box at the top of any story")
                 }
-                .buttonStyle(.plain)
-                .disabled(isGeneratingSummary || state.isBusy)
-                .help("Generate a crisp TL;DR Short Summary box at the top of your article with AI")
 
                 insertRibbonButton("Summary", icon: "text.alignleft", block: "summary")
                 insertRibbonButton("Highlight", icon: "bolt.square", block: "callout")
@@ -1081,8 +1115,14 @@ struct EditorStudioView: View {
                             Task { await state.fetchSourceImageCoverForDraft(id: draftId) }
                         }
                     }
-                    coverActionPill("AI Cover", icon: "sparkles", accent: true) {
-                        Task { await state.generateAICoverForDraft(id: draftId) }
+                    if StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) || state.showProFeaturePreviews {
+                        coverActionPill(
+                            StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) ? "AI Cover" : "AI Cover · PRO",
+                            icon: "sparkles",
+                            accent: true
+                        ) {
+                            Task { await state.generateAICoverForDraft(id: draftId) }
+                        }
                     }
                     Spacer()
                 }
@@ -1162,17 +1202,19 @@ struct EditorStudioView: View {
                 .buttonStyle(.plain)
             }
 
-            Button {
-                Task { await state.generateAICoverForDraft(id: draftId) }
-            } label: {
-                Label("AI Cover", systemImage: "sparkles")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
+            if StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) || state.showProFeaturePreviews {
+                Button {
+                    Task { await state.generateAICoverForDraft(id: draftId) }
+                } label: {
+                    Label(StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) ? "AI Cover" : "AI Cover · PRO", systemImage: "sparkles")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             Button {
                 state.mutateDraft(id: draftId, saveImmediately: true) { d in

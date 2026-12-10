@@ -412,27 +412,56 @@ struct PublishSheetView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(palette.inkMuted)
                         Spacer()
-                        Button {
-                            Task {
-                                await state.runWholeDraftAIAssist(
-                                    instruction: "Optimize for SEO, AEO, and GEO without altering the core reporting: craft a crisp 135-155 char meta description, 3 sharp factual key takeaways, a 1-sentence spotlight stat with concrete data, clean URL slug, descriptive image alt text, and ensure zero em-dashes."
-                                )
+                        if StudioExtensionRegistry.shared.has(.aiEditorialAutomations) {
+                            Button {
+                                Task {
+                                    await state.runWholeDraftAIAssist(
+                                        instruction: "Optimize for SEO, AEO, and GEO without altering the core reporting: craft a crisp 135-155 char meta description, 3 sharp factual key takeaways, a 1-sentence spotlight stat with concrete data, clean URL slug, descriptive image alt text, and ensure zero em-dashes."
+                                    )
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("Auto-Fix SEO/AEO/GEO")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
+                                .background(palette.accentSoft)
+                                .clipShape(Capsule())
                             }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text("Auto-Fix SEO/AEO/GEO")
-                                    .font(.system(size: 11, weight: .semibold))
+                            .buttonStyle(.plain)
+                            .disabled(state.isBusy)
+                        } else if state.showProFeaturePreviews {
+                            Button {
+                                dismiss()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                    state.activeProUpgradeTopic = .aiAutomations
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("Auto-Fix SEO/AEO/GEO")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("PRO")
+                                        .font(.system(size: 8.5, weight: .heavy))
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(palette.accent.opacity(0.16))
+                                        .clipShape(Capsule())
+                                }
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
+                                .background(palette.accentSoft)
+                                .clipShape(Capsule())
                             }
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .background(palette.accentSoft)
-                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
+                            .help("Upgrade to QuillPress Pro for 1-click AI Auto-Fix of SEO, AEO, and GEO checks")
                         }
-                        .buttonStyle(.plain)
-                        .disabled(state.isBusy)
                     }
                     .padding(.top, 2)
                 }

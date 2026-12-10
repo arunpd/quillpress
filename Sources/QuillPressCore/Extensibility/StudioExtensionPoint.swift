@@ -30,6 +30,12 @@ public enum StudioCapability: String, CaseIterable, Hashable, Sendable {
     case customEditorialMeta
     /// Unlimited multi-blog switcher (Community includes 1 connected blog cleanly)
     case unlimitedMultiBlog
+    /// Live WordPress Blog Theme Mirroring inside the WYSIWYG editor (fonts, colors, masthead, byline)
+    case liveBlogThemeMirror
+    /// Smart 3-Tier Featured Image Waterfall (Source → Blog Library → Unique AI Cover) + AI Cover Generator
+    case smartFeaturedImageWaterfall
+    /// 1-click AI Editorial Automations (AI Short Summary TL;DR + Auto-Fix SEO/AEO/GEO)
+    case aiEditorialAutomations
 }
 
 /// Pure protocol boundary implemented by Community (default) or QuillPressPro.

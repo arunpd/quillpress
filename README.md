@@ -11,24 +11,28 @@ Inspired by Craft, Ghost, Ulysses, and the classic desktop spirit of Windows Liv
 
 ## Download
 
-- **Community Edition (Free, MIT Open Source):** Download the latest macOS DMG from [GitHub Releases](https://github.com/arunpd/quillpress/releases/latest) (`< 3 MB`).
-- **QuillPress Pro:** Adds the 3-Tier URL-to-Story Extractor, Inline WYSIWYG Passage Copilot, Live RSS News Wire Hub, and Google SERP / Social Share Previews — learn more at [wpoid.com/quillpress-pro](https://wpoid.com/quillpress-pro/).
+- **Community Edition (Free, MIT Open Source):** Download the latest **Apple-notarized** macOS DMG from [GitHub Releases](https://github.com/arunpd/quillpress/releases/latest) (`~3.6 MB`).
+- **QuillPress Pro:** Adds **Live WordPress "Blog Look" Theme Mirroring**, **Smart 3-Tier Featured Image Waterfall + AI Cover Art**, **1-Click AI Short Summary (TL;DR) & SEO/AEO/GEO Auto-Fix**, 3-Tier URL-to-Story Extraction, Inline WYSIWYG Passage Copilot, Live RSS News Wire Hub, and Google SERP / Social Share Previews — learn more at [wpoid.com/quillpress-pro](https://wpoid.com/quillpress-pro/).
 
 ---
 
 ## Core (100% MIT Open Source)
 
 - **Editorial Paper & Craft Design** — Switch instantly between **Paper** (warm ivory newsprint), **Studio** (crisp daylight), and **Midnight** (deep charcoal ink), with 1-click **Focus Mode (`⌘\`)**.
-- **True Visual WYSIWYG Canvas** — Write with rendered serif headings, pull quotes, callout cards, tables, **floating selection toolbar with inline link editor**, **`/` slash commands**, and **drag-and-drop inline images** (automatically compressed and uploaded to WordPress Media Library on publish).
-- **Clean WordPress Gutenberg Blocks** — Publishes valid, idempotent Gutenberg block markup so posts look crisp on *any* WordPress theme.
+- **True Visual WYSIWYG Canvas + 14+ Mid-Article Editorial Blocks** — Insert self-styled **Short Summary / TL;DR**, **Editorial Highlight**, **Pro Tip**, **Warning**, **Key Takeaways**, **Spotlight Stat**, **Pros & Cons**, **FAQ / Q&A**, **Pull Quote**, **Comparison Table**, **CTA Button**, and **Section Dividers** via the 1-click `+ Insert` ribbon or `/` slash menu — plus a floating selection toolbar with inline link editor.
+- **WordPress Media Library Picker & Drag-and-Drop Images** — Browse and search your connected WordPress blog's existing media library for cover or inline photos, or drag-and-drop images directly into the canvas (auto-compressed and uploaded on publish).
+- **Clean Self-Styled WordPress Gutenberg Blocks** — Publishes valid, idempotent Gutenberg block markup with self-contained editorial styles so posts look crisp on *any* WordPress theme.
+- **Live 13-Point SEO · AEO · GEO Readiness Checklist** — Inspect Search Engine, Answer Engine, and Generative Engine readiness live inside Pre-Flight (`⌘⇧P`) before publishing, scheduling, or submitting for review.
 - **Smart WordPress Auto-Discovery** — Just type `yourblog.com` (even subdirectory installs like `/stories` are resolved automatically!), fetch real site favicons, and sign in securely via **Browser Sign-In (`quillpress://wp-callback`)** or WordPress credentials stored in macOS Keychain.
 - **Bring Your Own AI (API Key or OAuth 2.0 PKCE)** — Supports **Google Gemini**, **Anthropic Claude**, **OpenAI**, **OpenRouter (1-click PKCE OAuth)**, and local **Ollama**, with deterministic human-voice em-dash sanitization.
-- **`⌘K` Command Palette & Pre-Flight Publish Sheet (`⌘⇧P`)** — Publish Now, Save WP Draft, Submit for Review, or Schedule with live readiness scoring.
 
 ## Pro Studio Extensions
 
 See [OPEN_CORE_ARCHITECTURE.md](OPEN_CORE_ARCHITECTURE.md) for the strict `Core/` vs `Pro/` open-core boundary. Commercial builds of [QuillPress Pro](https://wpoid.com/quillpress-pro/) plug in via `StudioExtensionRegistry` to add:
 
+- **Live WordPress "Blog Look" Theme Mirroring** — Mirror your connected blog's live Google Fonts, accent colors, column width, masthead, and author byline right inside the WYSIWYG canvas while writing.
+- **Smart 3-Tier Featured Image Waterfall + AI Cover Generator** — Automatically pulls the cover image from the source URL (and appends a clean `Source:` attribution link), falls back to a related photo in your WordPress Media Library, or generates a unique 16:9 AI editorial cover via Gemini or OpenAI.
+- **1-Click AI Short Summary (TL;DR) & SEO/AEO/GEO Auto-Fix** — Generate a top-of-article TL;DR box or auto-fix missing SEO, AEO, and GEO checklist items in a single click.
 - **3-Tier URL-to-Story Article Extractor** (JSON-LD + DOM + Reader fallback)
 - **Inline WYSIWYG AI Passage Copilot** (floating `✦ AI Rewrite ▾` + viewport-pinned Accept/Discard diff bar)
 - **News Wire & RSS Discovery Hub** (magazine card grid with 1-click drafting)
