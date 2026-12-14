@@ -39,6 +39,21 @@ struct CommandPaletteView: View {
             PaletteCommand(title: "Strip All Em-Dashes Instantly", subtitle: "Deterministic human-voice punctuation cleanup", icon: "scissors", shortcut: "") {
                 state.stripAllLongDashesInSelected()
             },
+            PaletteCommand(title: "Generate 60-Word Inshorts Summary", subtitle: "Draft a 55–60 word end-of-article summary with AI", icon: "text.badge.checkmark", shortcut: "") {
+                if let id = state.selectedDraftId {
+                    Task { await state.generateInshortsSummary(for: id) }
+                }
+            },
+            PaletteCommand(
+                title: (state.selectedDraft?.includeEndSummary ?? true) ? "Disable End-of-Article Summary" : "Enable End-of-Article Summary",
+                subtitle: "Toggle whether the 60-word Inshorts summary is included on WordPress publish",
+                icon: "switch.2",
+                shortcut: ""
+            ) {
+                if let id = state.selectedDraftId {
+                    state.toggleEndSummary(for: id)
+                }
+            },
             PaletteCommand(
                 title: state.mirrorBlogThemeInEditor ? "Disable Live Blog Theme Look" : "Preview Live Blog Theme in Editor",
                 subtitle: "Mirror your connected WordPress blog's live fonts and colors while editing",

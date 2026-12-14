@@ -15,7 +15,7 @@ struct PublishSheetView: View {
     }
 
     private enum FocusTarget: Hashable {
-        case slug, meta, takeaways, spotlight
+        case slug, meta, endSummary, takeaways, spotlight
     }
 
     @State private var mode: PublishMode = .publishNow
@@ -161,6 +161,71 @@ struct PublishSheetView: View {
                                 .background(palette.cardBg)
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
+                        }
+
+                        // Inshorts 60-Word End-of-Article Summary (Core + Pro, Synced with Editor Toggle)
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 8) {
+                                sectionLabel("Inshorts 60w Summary")
+                                if draft.includeEndSummary {
+                                    let wc = draft.endSummaryWordCount
+                                    Text(wc == 0 ? "Empty" : "\(wc)w")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle((50...64).contains(wc) ? palette.sage : palette.amber)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(((50...64).contains(wc) ? palette.sage : palette.amber).opacity(0.12))
+                                        .clipShape(Capsule())
+                                }
+                                Spacer()
+                                if draft.includeEndSummary {
+                                    Button(draft.hasEndSummaryContent ? "Regenerate" : "Generate 60w") {
+                                        Task { await state.generateInshortsSummary(for: draftId) }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.accent)
+                                    .disabled(state.isBusy)
+                                }
+                                Toggle("Include end-of-article summary", isOn: Binding(
+                                    get: { draft.includeEndSummary },
+                                    set: { newVal in
+                                        state.mutateDraft(id: draftId, saveImmediately: true) { d in
+                                            d.includeEndSummary = newVal
+                                            d.updatedAt = Date()
+                                        }
+                                    }
+                                ))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .labelsHidden()
+                            }
+
+                            if draft.includeEndSummary {
+                                TextEditor(text: Binding(
+                                    get: { draft.endSummary },
+                                    set: { newVal in
+                                        state.mutateDraft(id: draftId, saveImmediately: false) { d in
+                                            d.endSummary = newVal
+                                            d.updatedAt = Date()
+                                        }
+                                    }
+                                ))
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.inkPrimary)
+                                .focused($focusedField, equals: .endSummary)
+                                .frame(height: 76)
+                                .scrollContentBackground(.hidden)
+                                .padding(8)
+                                .background(palette.cardBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
+                            } else {
+                                Text("Omitted when publishing to WordPress.")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(palette.inkMuted)
+                                    .padding(.vertical, 2)
+                            }
                         }
 
                         // Categories (True intrinsic-width FlowLayout — zero bloated 2-line capsules)
@@ -515,6 +580,31 @@ struct PublishSheetView: View {
                             .font(.system(size: 13))
                             .foregroundStyle(palette.inkSecondary)
                             .padding(.top, 2)
+                    }
+                    Divider().padding(.vertical, 4)
+                    HStack(spacing: 6) {
+                        Text("END SUMMARY (INSHORTS)")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundStyle(palette.inkMuted)
+                        Spacer()
+                        Text(draft.includeEndSummary
+                             ? (draft.hasEndSummaryContent ? "Included · \(draft.endSummaryWordCount) words" : "ON · Empty")
+                             : "Omitted")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(draft.includeEndSummary && draft.hasEndSummaryContent ? palette.sage : palette.inkMuted)
+                    }
+                    if draft.includeEndSummary && draft.hasEndSummaryContent {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Summary")
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundStyle(palette.inkPrimary)
+                            Text(EditorialHTMLConverter.sanitizeEndSummary(draft.endSummary))
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.inkSecondary)
+                                .lineSpacing(2)
+                        }
+                        .padding(.top, 2)
                     }
                 }
                 .padding(16)

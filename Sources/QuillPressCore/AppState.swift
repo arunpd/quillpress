@@ -707,6 +707,7 @@ public final class AppState {
         drafts[idx].keyTakeaways = EditorialHTMLConverter.stripLongDashes(drafts[idx].keyTakeaways)
         drafts[idx].spotlightFact = EditorialHTMLConverter.stripLongDashes(drafts[idx].spotlightFact)
         drafts[idx].metaDescription = EditorialHTMLConverter.stripLongDashes(drafts[idx].metaDescription)
+        drafts[idx].endSummary = EditorialHTMLConverter.stripLongDashes(drafts[idx].endSummary)
         drafts[idx].updatedAt = Date()
         triggerEditorRevision += 1
         saveStateImmediately()
@@ -722,6 +723,10 @@ public final class AppState {
         drafts[idx].keyTakeaways = gen.keyTakeaways.joined(separator: "\n")
         drafts[idx].spotlightFact = gen.spotlightFact
         drafts[idx].metaDescription = gen.metaDescription
+        let cleanedEndSummary = EditorialHTMLConverter.sanitizeEndSummary(gen.endSummary)
+        if !cleanedEndSummary.isEmpty {
+            drafts[idx].endSummary = cleanedEndSummary
+        }
         drafts[idx].sourceURL = sourceURL
         drafts[idx].sourceName = sourceName
         drafts[idx].aiProviderUsed = selectedModel
@@ -972,6 +977,41 @@ public final class AppState {
         saveStateImmediately()
         if mirrorBlogThemeInEditor, let site = activeSite, site.blogTheme == nil {
             Task { await syncActiveBlogTheme(silent: false) }
+        }
+    }
+
+    // MARK: - Inshorts 60-Word End-of-Article Summary (Available in Both Core & Pro)
+
+    public func toggleEndSummary(for draftId: UUID) {
+        mutateDraft(id: draftId, saveImmediately: true) { d in
+            d.includeEndSummary.toggle()
+            d.updatedAt = Date()
+        }
+    }
+
+    public func generateInshortsSummary(for draftId: UUID) async {
+        guard let snapshot = draft(for: draftId) else { return }
+        guard snapshot.wordCount >= 25 else {
+            errorToast = "Write at least a short paragraph first so AI can generate a 60-word summary."
+            return
+        }
+        setBusy("Writing 60-word summary...", step: "\(selectedModel) is distilling an Inshorts summary")
+        defer { clearBusy() }
+        do {
+            let summary = try await AIService.generateInshortsSummary(
+                title: snapshot.title,
+                htmlBody: snapshot.htmlBody,
+                config: currentAIConfig(overrideGrounding: false)
+            )
+            mutateDraft(id: draftId, saveImmediately: true) { d in
+                d.endSummary = summary
+                d.includeEndSummary = true
+                d.updatedAt = Date()
+            }
+            let wc = summary.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+            showToast("Generated \(wc)-word Inshorts summary")
+        } catch {
+            errorToast = error.localizedDescription
         }
     }
 

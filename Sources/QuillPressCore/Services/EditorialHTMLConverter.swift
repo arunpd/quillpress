@@ -338,6 +338,83 @@ public enum EditorialHTMLConverter {
         return " class=\"\(className)\"\(attrs)"
     }
 
+    // MARK: - Inshorts-Compatible 60-Word End-of-Article Summary Helpers
+
+    /// Normalizes a 60-word summary into a clean, single-paragraph plain string with zero em-dashes or redundant "Summary:" prefix.
+    public static func sanitizeEndSummary(_ raw: String) -> String {
+        var text = stripHTML(raw)
+        text = stripLongDashes(text)
+        text = text.replacingOccurrences(of: #"(?i)^summary\s*[:\-]\s*"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Formats the exact WordPress HTML block required for Trak.in / Inshorts syndication:
+    /// `<p><strong>Summary</strong></p>\n\n<p>...</p>`
+    public static func inshortsSummaryHTML(for summaryText: String) -> String {
+        let clean = sanitizeEndSummary(summaryText)
+        guard !clean.isEmpty else { return "" }
+        return "<p><strong>Summary</strong></p>\n\n<p>\(escapeHTML(clean))</p>"
+    }
+
+    /// Extracts and strips any trailing `<p><strong>Summary</strong></p><p>...</p>` (or `<b>Summary</b>`) block from HTML.
+    /// Safely handles optional trailing empty paragraphs, Gutenberg paragraph comments, or a trailing `qp-source-credit` paragraph.
+    public static func extractEndSummary(from html: String) -> (bodyHTML: String, summaryText: String?) {
+        let trailingPattern = #"(?is)(?:\s*<!--\s*wp:paragraph[^>]*-->\s*)?<p[^>]*>\s*<(?:strong|b)[^>]*>\s*Summary\s*:?\s*</(?:strong|b)>\s*</p>(?:\s*<!--\s*/wp:paragraph\s*-->\s*)?\s*(?:<!--\s*wp:paragraph[^>]*-->\s*)?<p[^>]*>(.*?)</p>(?:\s*<!--\s*/wp:paragraph\s*-->\s*)?(?:\s*<p[^>]*>\s*(?:<br\s*/?>|&nbsp;|\u00A0)*\s*</p>)*\s*$"#
+        guard let regex = try? NSRegularExpression(pattern: trailingPattern, options: []) else {
+            return (html, nil)
+        }
+        var working = html
+        var extracted: String? = nil
+
+        // Loop in case an older draft or AI output accidentally appended more than one trailing Summary block
+        while let match = regex.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+              let fullRange = Range(match.range, in: working),
+              let innerRange = Range(match.range(at: 1), in: working) {
+            let candidate = sanitizeEndSummary(String(working[innerRange]))
+            if extracted == nil && !candidate.isEmpty {
+                extracted = candidate
+            }
+            working.removeSubrange(fullRange)
+            working = working.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // Also handle a single inline `<p><strong>Summary</strong><br>...</p>` variant if present at the very end
+        if extracted == nil {
+            let brPattern = #"(?is)(?:\s*<!--\s*wp:paragraph[^>]*-->\s*)?<p[^>]*>\s*<(?:strong|b)[^>]*>\s*Summary\s*:?\s*</(?:strong|b)>\s*<br\s*/?>\s*(.*?)</p>(?:\s*<!--\s*/wp:paragraph\s*-->\s*)?\s*$"#
+            if let brRegex = try? NSRegularExpression(pattern: brPattern, options: []),
+               let match = brRegex.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+               let fullRange = Range(match.range, in: working),
+               let innerRange = Range(match.range(at: 1), in: working) {
+                let candidate = sanitizeEndSummary(String(working[innerRange]))
+                if !candidate.isEmpty {
+                    extracted = candidate
+                }
+                working.removeSubrange(fullRange)
+                working = working.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        let finalBody = working.isEmpty ? "<p></p>" : working
+        return (finalBody, extracted)
+    }
+
+    /// Strips any trailing Inshorts-style Summary block from HTML.
+    public static func stripEndSummary(from html: String) -> String {
+        extractEndSummary(from: html).bodyHTML
+    }
+
+    /// Produces the final WordPress `post_content` HTML with the Inshorts Summary cleanly appended (when ON) or stripped (when OFF).
+    public static func applyEndSummary(to publishHTML: String, summaryText: String, include: Bool) -> String {
+        let stripped = stripEndSummary(from: publishHTML).trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseBody = stripped == "<p></p>" ? "" : stripped
+        guard include else { return baseBody }
+        let block = inshortsSummaryHTML(for: summaryText)
+        guard !block.isEmpty else { return baseBody }
+        if baseBody.isEmpty { return block }
+        return "\(baseBody)\n\n\(block)"
+    }
+
     /// Cleans imported WordPress HTML (strips Gutenberg comments and duplicate table wrappers) for crisp editing in QuillPress WYSIWYG
     public static func fromWordPressHTML(_ wpHTML: String) -> String {
         var clean = wpHTML.replacingOccurrences(of: "(?is)<!--\\s*/?wp:[^>]*-->", with: "", options: .regularExpression)

@@ -345,8 +345,104 @@ public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
     public var sourceURL: String
     public var sourceName: String
     public var aiProviderUsed: String?
+    public var endSummary: String = ""
+    public var includeEndSummary: Bool = true
     public var createdAt: Date = Date()
     public var updatedAt: Date = Date()
+
+    public init(
+        id: UUID = UUID(),
+        siteId: UUID? = nil,
+        remoteWPId: Int? = nil,
+        title: String,
+        slug: String,
+        excerpt: String,
+        htmlBody: String,
+        keyTakeaways: String,
+        spotlightFact: String,
+        metaDescription: String,
+        categoryIds: [Int],
+        featuredImageLocalPath: String?,
+        featuredImageAlt: String,
+        featuredMediaId: Int?,
+        remoteFeaturedImageURL: String?,
+        featuredImageOrigin: String? = nil,
+        status: DraftStatus,
+        scheduledDate: Date?,
+        publishedURL: String?,
+        sourceURL: String,
+        sourceName: String,
+        aiProviderUsed: String?,
+        endSummary: String = "",
+        includeEndSummary: Bool = true,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.siteId = siteId
+        self.remoteWPId = remoteWPId
+        self.title = title
+        self.slug = slug
+        self.excerpt = excerpt
+        self.htmlBody = htmlBody
+        self.keyTakeaways = keyTakeaways
+        self.spotlightFact = spotlightFact
+        self.metaDescription = metaDescription
+        self.categoryIds = categoryIds
+        self.featuredImageLocalPath = featuredImageLocalPath
+        self.featuredImageAlt = featuredImageAlt
+        self.featuredMediaId = featuredMediaId
+        self.remoteFeaturedImageURL = remoteFeaturedImageURL
+        self.featuredImageOrigin = featuredImageOrigin
+        self.status = status
+        self.scheduledDate = scheduledDate
+        self.publishedURL = publishedURL
+        self.sourceURL = sourceURL
+        self.sourceName = sourceName
+        self.aiProviderUsed = aiProviderUsed
+        self.endSummary = endSummary
+        self.includeEndSummary = includeEndSummary
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
+        siteId = try? c.decodeIfPresent(UUID.self, forKey: .siteId)
+        remoteWPId = try? c.decodeIfPresent(Int.self, forKey: .remoteWPId)
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        slug = (try? c.decodeIfPresent(String.self, forKey: .slug)) ?? ""
+        excerpt = (try? c.decodeIfPresent(String.self, forKey: .excerpt)) ?? ""
+        htmlBody = (try? c.decodeIfPresent(String.self, forKey: .htmlBody)) ?? "<p></p>"
+        keyTakeaways = (try? c.decodeIfPresent(String.self, forKey: .keyTakeaways)) ?? ""
+        spotlightFact = (try? c.decodeIfPresent(String.self, forKey: .spotlightFact)) ?? ""
+        metaDescription = (try? c.decodeIfPresent(String.self, forKey: .metaDescription)) ?? ""
+        categoryIds = (try? c.decodeIfPresent([Int].self, forKey: .categoryIds)) ?? []
+        featuredImageLocalPath = try? c.decodeIfPresent(String.self, forKey: .featuredImageLocalPath)
+        featuredImageAlt = (try? c.decodeIfPresent(String.self, forKey: .featuredImageAlt)) ?? ""
+        featuredMediaId = try? c.decodeIfPresent(Int.self, forKey: .featuredMediaId)
+        remoteFeaturedImageURL = try? c.decodeIfPresent(String.self, forKey: .remoteFeaturedImageURL)
+        featuredImageOrigin = try? c.decodeIfPresent(String.self, forKey: .featuredImageOrigin)
+        status = (try? c.decodeIfPresent(DraftStatus.self, forKey: .status)) ?? .localDraft
+        scheduledDate = try? c.decodeIfPresent(Date.self, forKey: .scheduledDate)
+        publishedURL = try? c.decodeIfPresent(String.self, forKey: .publishedURL)
+        sourceURL = (try? c.decodeIfPresent(String.self, forKey: .sourceURL)) ?? ""
+        sourceName = (try? c.decodeIfPresent(String.self, forKey: .sourceName)) ?? ""
+        aiProviderUsed = try? c.decodeIfPresent(String.self, forKey: .aiProviderUsed)
+        endSummary = (try? c.decodeIfPresent(String.self, forKey: .endSummary)) ?? ""
+        includeEndSummary = (try? c.decodeIfPresent(Bool.self, forKey: .includeEndSummary)) ?? true
+        createdAt = (try? c.decodeIfPresent(Date.self, forKey: .createdAt)) ?? Date()
+        updatedAt = (try? c.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? Date()
+    }
+
+    public var endSummaryWordCount: Int {
+        endSummary.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+    }
+
+    public var hasEndSummaryContent: Bool {
+        !endSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     public var plainText: String { EditorialHTMLConverter.stripHTML(htmlBody) }
 
@@ -364,7 +460,7 @@ public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
     }
 
     public var longDashCount: Int {
-        let combined = "\(title) \(excerpt) \(plainText) \(keyTakeaways) \(spotlightFact) \(metaDescription)"
+        let combined = "\(title) \(excerpt) \(plainText) \(keyTakeaways) \(spotlightFact) \(metaDescription) \(endSummary)"
         var count = 0
         for scalar in combined.unicodeScalars where scalar == "\u{2014}" || scalar == "\u{2013}" { count += 1 }
         return count
@@ -619,6 +715,7 @@ public struct AIGeneratedArticle: Codable, Sendable {
     public let metaDescription: String
     public let suggestedCategory: String
     public let imageAltText: String
+    public let endSummary: String
 
     enum CodingKeys: String, CodingKey {
         case headline, title, slug, excerpt, summary, dek
@@ -630,9 +727,12 @@ public struct AIGeneratedArticle: Codable, Sendable {
         case metaDescription = "meta_description"
         case suggestedCategory = "suggested_category"
         case imageAltText = "image_alt_text"
+        case inshortsSummary = "inshorts_summary"
+        case endSummary = "end_summary"
+        case articleSummary = "article_summary"
     }
 
-    public init(headline: String, slug: String, excerpt: String, htmlBody: String, keyTakeaways: [String], spotlightFact: String, metaDescription: String, suggestedCategory: String, imageAltText: String) {
+    public init(headline: String, slug: String, excerpt: String, htmlBody: String, keyTakeaways: [String], spotlightFact: String, metaDescription: String, suggestedCategory: String, imageAltText: String, endSummary: String = "") {
         self.headline = headline
         self.slug = slug
         self.excerpt = excerpt
@@ -642,6 +742,7 @@ public struct AIGeneratedArticle: Codable, Sendable {
         self.metaDescription = metaDescription
         self.suggestedCategory = suggestedCategory
         self.imageAltText = imageAltText
+        self.endSummary = endSummary
     }
 
     public init(from decoder: Decoder) throws {
@@ -670,6 +771,10 @@ public struct AIGeneratedArticle: Codable, Sendable {
         self.metaDescription = (try? c.decode(String.self, forKey: .metaDescription)) ?? String(self.excerpt.prefix(155))
         self.suggestedCategory = (try? c.decode(String.self, forKey: .suggestedCategory)) ?? ""
         self.imageAltText = (try? c.decode(String.self, forKey: .imageAltText)) ?? h
+        self.endSummary = (try? c.decode(String.self, forKey: .inshortsSummary))
+            ?? (try? c.decode(String.self, forKey: .endSummary))
+            ?? (try? c.decode(String.self, forKey: .articleSummary))
+            ?? ""
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -683,6 +788,7 @@ public struct AIGeneratedArticle: Codable, Sendable {
         try c.encode(metaDescription, forKey: .metaDescription)
         try c.encode(suggestedCategory, forKey: .suggestedCategory)
         try c.encode(imageAltText, forKey: .imageAltText)
+        try c.encode(endSummary, forKey: .inshortsSummary)
     }
 }
 

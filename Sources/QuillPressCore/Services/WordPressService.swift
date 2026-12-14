@@ -296,13 +296,16 @@ enum WordPressService {
                 }
             }
 
+            let cleanBodyHTML = EditorialHTMLConverter.fromWordPressHTML(contentRaw)
+            let extractedSummary = EditorialHTMLConverter.extractEndSummary(from: cleanBodyHTML)
+
             return ArticleDraft(
                 siteId: site.id,
                 remoteWPId: id,
                 title: EditorialHTMLConverter.stripHTML(titleRaw),
                 slug: slug,
                 excerpt: EditorialHTMLConverter.stripHTML(excerptRaw),
-                htmlBody: EditorialHTMLConverter.fromWordPressHTML(contentRaw),
+                htmlBody: extractedSummary.bodyHTML,
                 keyTakeaways: takeaways,
                 spotlightFact: spotlight,
                 metaDescription: metaDesc,
@@ -316,7 +319,9 @@ enum WordPressService {
                 publishedURL: link,
                 sourceURL: "",
                 sourceName: site.name,
-                aiProviderUsed: nil
+                aiProviderUsed: nil,
+                endSummary: extractedSummary.summaryText ?? "",
+                includeEndSummary: true
             )
         }
     }
@@ -451,7 +456,17 @@ enum WordPressService {
 
         // 1. Upload any embedded inline images to WordPress Media Library
         let resolvedHTML = try await uploadEmbeddedInlineImages(in: draft.htmlBody, site: site, appPassword: appPassword)
-        let gutenbergHTML = EditorialHTMLConverter.toWordPressGutenbergHTML(resolvedHTML)
+        let extractedBody = EditorialHTMLConverter.extractEndSummary(from: resolvedHTML)
+        let resolvedBodyHTML = extractedBody.bodyHTML
+        let baseGutenbergHTML = EditorialHTMLConverter.toWordPressGutenbergHTML(resolvedBodyHTML)
+        let effectiveEndSummary = draft.hasEndSummaryContent
+            ? draft.endSummary
+            : (extractedBody.summaryText ?? "")
+        let gutenbergHTML = EditorialHTMLConverter.applyEndSummary(
+            to: baseGutenbergHTML,
+            summaryText: effectiveEndSummary,
+            include: draft.includeEndSummary
+        )
 
         // 2. Upload featured cover image if local file or unuploaded remote OG image
         var mediaId = draft.featuredMediaId
@@ -535,7 +550,7 @@ enum WordPressService {
             link: (json["link"] as? String) ?? "",
             slug: (json["slug"] as? String) ?? draft.slug,
             status: (json["status"] as? String) ?? targetWPStatus,
-            resolvedHTML: resolvedHTML,
+            resolvedHTML: resolvedBodyHTML,
             featuredMediaId: mediaId
         )
     }

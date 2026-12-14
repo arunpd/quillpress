@@ -219,12 +219,13 @@ public enum AIService {
           "headline": "Sharp editorial headline (55-80 chars, zero em-dashes)",
           "slug": "clean-lowercase-hyphenated-url-slug",
           "excerpt": "Compelling 1-2 sentence subtitle/dek summarizing why this matters (max 180 chars)",
-          "html_body": "Complete 550-750 word article in clean semantic HTML using <p>, <h2>, <h3>, <ul><li>, <blockquote>, <strong>, <em>, and <table> where useful. Do NOT include <h1> or repeat the headline.",
+          "html_body": "Complete 550-750 word article in clean semantic HTML using <p>, <h2>, <h3>, <ul><li>, <blockquote>, <strong>, <em>, and <table> where useful. Do NOT include <h1>, do NOT repeat the headline, and do NOT append a Summary section inside html_body (put the 55-60 word summary in inshorts_summary instead).",
           "key_takeaways": ["Concrete takeaway 1", "Concrete takeaway 2", "Concrete takeaway 3"],
           "spotlight_fact": "One punchy 1-sentence key stat or insight (80-160 chars)",
           "meta_description": "SEO meta description (135-155 chars)",
           "suggested_category": "Pick best match from: \(catsList)",
-          "image_alt_text": "Descriptive editorial alt text for the cover image"
+          "image_alt_text": "Descriptive editorial alt text for the cover image",
+          "inshorts_summary": "Single concise 55-60 word paragraph summarizing the article's core news, key numbers, and main takeaway for Inshorts syndication. Strictly 55 to 60 words, one single plain-text paragraph, zero em-dashes or en-dashes, no 'Summary:' prefix."
         }
 
         Editorial Brief:
@@ -250,7 +251,8 @@ public enum AIService {
 
     static func assistEditor(instruction: String, currentDraft: ArticleDraft, config: AIRequestConfig) async throws -> AIGeneratedArticle {
         let userPrompt = """
-        Apply this editorial instruction to the draft below and return the FULL updated article in the exact JSON schema (headline, slug, excerpt, html_body, key_takeaways, spotlight_fact, meta_description, suggested_category, image_alt_text):
+        Apply this editorial instruction to the draft below and return the FULL updated article in the exact JSON schema (headline, slug, excerpt, html_body, key_takeaways, spotlight_fact, meta_description, suggested_category, image_alt_text, inshorts_summary):
+        Note: Keep `inshorts_summary` as a single concise 55-60 word paragraph summarizing the core news, key numbers, and takeaway (zero em-dashes, no 'Summary:' prefix), and do NOT embed a Summary section inside `html_body`.
 
         Instruction: \(instruction)
 
@@ -261,6 +263,7 @@ public enum AIService {
         \(currentDraft.keyTakeaways)
         Current Spotlight Fact: \(currentDraft.spotlightFact)
         Current Meta Description: \(currentDraft.metaDescription)
+        Current 60-Word Inshorts Summary: \(currentDraft.endSummary)
         Current HTML Body:
         \(currentDraft.htmlBody)
         """
@@ -534,17 +537,66 @@ public enum AIService {
             throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "AI response did not contain a valid JSON article object. Try running again."])
         }
         let decoded = try JSONDecoder().decode(AIGeneratedArticle.self, from: data)
+        let extracted = EditorialHTMLConverter.extractEndSummary(from: decoded.htmlBody)
+        let resolvedSummary = EditorialHTMLConverter.sanitizeEndSummary(
+            decoded.endSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (extracted.summaryText ?? "")
+                : decoded.endSummary
+        )
         return AIGeneratedArticle(
             headline: EditorialHTMLConverter.stripLongDashes(decoded.headline),
             slug: EditorialHTMLConverter.slugify(decoded.slug.isEmpty ? decoded.headline : decoded.slug),
             excerpt: EditorialHTMLConverter.stripLongDashes(decoded.excerpt),
-            htmlBody: EditorialHTMLConverter.stripLongDashes(decoded.htmlBody),
+            htmlBody: EditorialHTMLConverter.stripLongDashes(extracted.bodyHTML),
             keyTakeaways: decoded.keyTakeaways.map { EditorialHTMLConverter.stripLongDashes($0) },
             spotlightFact: EditorialHTMLConverter.stripLongDashes(decoded.spotlightFact),
             metaDescription: EditorialHTMLConverter.stripLongDashes(decoded.metaDescription),
             suggestedCategory: decoded.suggestedCategory,
-            imageAltText: EditorialHTMLConverter.stripLongDashes(decoded.imageAltText)
+            imageAltText: EditorialHTMLConverter.stripLongDashes(decoded.imageAltText),
+            endSummary: resolvedSummary
         )
+    }
+
+    // MARK: - Inshorts-Compatible 55–60 Word End-of-Article Summary Generator (Available in Core & Pro)
+
+    public static func generateInshortsSummary(title: String, htmlBody: String, config: AIRequestConfig) async throws -> String {
+        let plain = String(EditorialHTMLConverter.stripHTML(htmlBody).prefix(9000))
+        let prompt = """
+        Write an Inshorts-compatible end-of-article summary for the story below.
+
+        STRICT RULES:
+        1. Write ONE single, self-contained paragraph of strictly 55 to 60 words. Count your words carefully before returning.
+        2. Capture the core news, key numbers/facts, and main takeaway in crisp, natural human journalism prose.
+        3. NEVER use em-dashes (—), en-dashes (–), bullet points, line breaks, or a leading "Summary:" label.
+        4. Return ONLY raw JSON with this exact schema:
+        {
+          "inshorts_summary": "Your single 55-60 word paragraph here."
+        }
+
+        Headline: \(title)
+        Article Text:
+        \(plain)
+        """
+        let raw = try await complete(
+            systemPrompt: "You are a sharp newsroom copy editor writing 55-60 word Inshorts news summaries. Return ONLY valid raw JSON with zero markdown fences and zero em-dashes.",
+            userPrompt: prompt,
+            config: config,
+            expectJSON: true
+        )
+        struct InshortsPayload: Decodable {
+            let inshorts_summary: String?
+            let summary: String?
+        }
+        guard let jsonStr = extractBalancedJSONObject(from: raw),
+              let data = jsonStr.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(InshortsPayload.self, from: data) else {
+            throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not parse 60-word summary response. Try again."])
+        }
+        let cleaned = EditorialHTMLConverter.sanitizeEndSummary(decoded.inshorts_summary ?? decoded.summary ?? "")
+        guard !cleaned.isEmpty else {
+            throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "AI returned an empty summary. Try again."])
+        }
+        return cleaned
     }
 
     // MARK: - AI Short Summary / TL;DR Generator (For In-Editor Summary Box)

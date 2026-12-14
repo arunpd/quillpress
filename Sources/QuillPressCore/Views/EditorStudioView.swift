@@ -31,6 +31,7 @@ struct EditorStudioView: View {
     @State private var showMediaLibraryForCover = false
     @State private var showMediaLibraryForInline = false
     @State private var isGeneratingSummary = false
+    @State private var isGeneratingInshortsSummary = false
 
     private var palette: EditorialPalette { state.palette }
     private var draft: ArticleDraft { state.draft(for: draftId) ?? ArticleDraft.empty(siteId: state.activeSite?.id) }
@@ -204,6 +205,9 @@ struct EditorStudioView: View {
                             }
                         )
                         .frame(height: editorHeight)
+
+                        // Live Editable Inshorts 60-Word End-of-Article Summary (Core + Pro, Default ON)
+                        endOfArticleSummaryPanel
                     }
                     .frame(maxWidth: canvasMaxWidth, alignment: .leading)
                     .padding(.horizontal, 48)
@@ -491,6 +495,44 @@ struct EditorStudioView: View {
                 }
             }
 
+            // End-of-Article 60-Word Inshorts Summary Toggle Pill (Core + Pro, Default ON)
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    state.toggleEndSummary(for: draftId)
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(draft.includeEndSummary ? (draft.hasEndSummaryContent ? palette.sage : palette.amber) : palette.inkMuted.opacity(0.45))
+                        .frame(width: 6.5, height: 6.5)
+                    Text("60w Summary")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(draft.includeEndSummary ? palette.inkPrimary : palette.inkMuted)
+                    Text(draft.includeEndSummary ? "ON" : "OFF")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(draft.includeEndSummary ? palette.sage : palette.inkMuted)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(draft.includeEndSummary ? palette.sage.opacity(0.14) : palette.hairline.opacity(0.6))
+                        .clipShape(Capsule())
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(hoveredTopControl == "endsummary" ? palette.elevatedBg : palette.elevatedBg.opacity(0.65))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().stroke(
+                        draft.includeEndSummary ? palette.sage.opacity(0.32) : palette.hairline,
+                        lineWidth: 1
+                    )
+                )
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveredTopControl = $0 ? "endsummary" : nil }
+            .help(draft.includeEndSummary
+                  ? "Inshorts 60-word end-of-article summary is ON (appended on publish). Click to omit."
+                  : "Inshorts 60-word end-of-article summary is OFF (omitted on publish). Click to include.")
+
             // Command Palette trigger
             Button {
                 state.showCommandPalette = true
@@ -553,6 +595,9 @@ struct EditorStudioView: View {
                     }
                     aiPolishPopoverRow("Generate SEO Metadata & Highlights", icon: "magnifyingglass") {
                         Task { await state.runWholeDraftAIAssist(instruction: "Generate an optimized 140-155 char meta description, 3 sharp factual key takeaways, and a 1-sentence spotlight stat without changing the article body.") }
+                    }
+                    aiPolishPopoverRow("Generate 60-Word Inshorts Summary", icon: "text.badge.checkmark") {
+                        Task { await state.generateInshortsSummary(for: draftId) }
                     }
                     Rectangle().fill(palette.hairline).frame(height: 1).padding(.vertical, 4)
                     aiPolishPopoverRow("Strip All Em-Dashes Instantly", icon: "scissors") {
@@ -832,6 +877,165 @@ struct EditorStudioView: View {
         .padding(.vertical, 7)
         .background(palette.sidebarBg.opacity(0.8))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    // MARK: - Inshorts 60-Word End-of-Article Summary Live Editor & Preview (Core + Pro)
+
+    private var endSummaryWordBadgeColor: Color {
+        let wc = draft.endSummaryWordCount
+        if wc == 0 { return canvasInkMuted }
+        if (50...64).contains(wc) { return palette.sage }
+        return palette.amber
+    }
+
+    private var endSummaryWordBadgeText: String {
+        let wc = draft.endSummaryWordCount
+        if wc == 0 { return "Target: 55–60 words" }
+        if (55...60).contains(wc) { return "\(wc) words · Inshorts ideal" }
+        if (50...64).contains(wc) { return "\(wc) words · Inshorts ready" }
+        return "\(wc) words · Aim for 55–60"
+    }
+
+    private var endOfArticleSummaryPanel: some View {
+        let includeBinding = Binding<Bool>(
+            get: { draft.includeEndSummary },
+            set: { newVal in
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    state.mutateDraft(id: draftId, saveImmediately: true) { d in
+                        d.includeEndSummary = newVal
+                        d.updatedAt = Date()
+                    }
+                }
+            }
+        )
+
+        let summaryTextBinding = Binding<String>(
+            get: { draft.endSummary },
+            set: { newVal in
+                state.mutateDraft(id: draftId, saveImmediately: false) { d in
+                    d.endSummary = newVal
+                    d.updatedAt = Date()
+                }
+            }
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Rectangle()
+                .fill(canvasHairline.opacity(0.8))
+                .frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(spacing: 8) {
+                    Image(systemName: draft.includeEndSummary ? "text.badge.checkmark" : "text.badge.minus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(draft.includeEndSummary ? canvasAccent : canvasInkMuted)
+
+                    Text("INSHORTS 60-WORD SUMMARY")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.75)
+                        .foregroundStyle(draft.includeEndSummary ? canvasInkSecondary : canvasInkMuted)
+
+                    if draft.includeEndSummary {
+                        Text(endSummaryWordBadgeText)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(endSummaryWordBadgeColor)
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 2.5)
+                            .background(endSummaryWordBadgeColor.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+
+                    Spacer()
+
+                    if draft.includeEndSummary {
+                        Button {
+                            guard !isGeneratingInshortsSummary else { return }
+                            isGeneratingInshortsSummary = true
+                            Task {
+                                await state.generateInshortsSummary(for: draftId)
+                                isGeneratingInshortsSummary = false
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isGeneratingInshortsSummary {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: draft.hasEndSummaryContent ? "arrow.clockwise" : "sparkles")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                Text(draft.hasEndSummaryContent ? "Regenerate" : "Generate 60w")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(canvasAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(canvasAccent.opacity(0.11))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isGeneratingInshortsSummary || state.isBusy)
+                        .help("Generate a 55–60 word Inshorts summary from this article using AI")
+                    }
+
+                    Toggle("Include on publish", isOn: includeBinding)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                        .help(draft.includeEndSummary
+                              ? "Included at the end of the WordPress post. Turn off to omit."
+                              : "Omitted from WordPress post. Turn on to include.")
+                }
+
+                if draft.includeEndSummary {
+                    VStack(alignment: .leading, spacing: 8) {
+                        // Live preview of exact WordPress output heading: <p><strong>Summary</strong></p>
+                        Text("Summary")
+                            .font(.system(size: CGFloat(activeMirroredBlogTheme?.bodyFontSizePx ?? 17), weight: .bold))
+                            .foregroundStyle(canvasInkPrimary)
+
+                        // Editable live paragraph matching <p>...</p>
+                        TextField(
+                            "Write a concise 55–60 word summary of the article's core news, key numbers, and takeaway (or click Generate 60w)…",
+                            text: summaryTextBinding,
+                            axis: .vertical
+                        )
+                        .font(.system(size: CGFloat(activeMirroredBlogTheme?.bodyFontSizePx ?? 17) - 0.5))
+                        .foregroundStyle(canvasInkPrimary)
+                        .textFieldStyle(.plain)
+                        .lineSpacing(5)
+                        .frame(minHeight: 54, alignment: .topLeading)
+
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(draft.hasEndSummaryContent ? palette.sage : canvasInkMuted)
+                            Text(draft.hasEndSummaryContent
+                                 ? "Appended at end of WordPress post as <p><strong>Summary</strong></p><p>…</p>"
+                                 : "Empty summaries are skipped on publish until text is added or generated.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(canvasInkMuted)
+                            Spacer()
+                        }
+                    }
+                    .padding(.top, 2)
+                } else {
+                    HStack(spacing: 6) {
+                        Text("Omitted on WordPress publish. Toggle ON anytime to restore\(draft.hasEndSummaryContent ? " your saved \(draft.endSummaryWordCount)-word summary" : " the end-of-article summary").")
+                            .font(.system(size: 12))
+                            .foregroundStyle(canvasInkMuted)
+                        Spacer()
+                    }
+                }
+            }
+            .padding(16)
+            .background(canvasSurfaceColor.opacity(draft.includeEndSummary ? 0.72 : 0.45))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(draft.includeEndSummary ? canvasHairline : canvasHairline.opacity(0.6), lineWidth: 1)
+            )
+        }
+        .padding(.top, 6)
     }
 
     // MARK: - Live Blog Masthead, Byline & Blogger's + Insert Block Ribbon
