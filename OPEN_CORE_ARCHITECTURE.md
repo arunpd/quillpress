@@ -1,59 +1,19 @@
-# QuillPress Open-Core Architecture
+# QuillPress edition boundary
 
-QuillPress uses a strict **module-isolated Open-Core architecture** so the MIT open-source core (`QuillPressCore` + `QuillPressApp`) is 100% standalone, clean, and free of any references to proprietary code.
+The private workspace builds QuillPress and QuillPressProApp. SwiftPM includes the commercial provider, its executable and the entitlement tests only when Sources/QuillPressPro is present. The two entry points share the same local library and write lock. The 1.2 release keeps the original production library and Keychain service. The development editions Next and Studio remain separate.
 
-```text
-QuillPress/
-├── LICENSE                         # MIT License (applies to Core & Community App)
-├── Package.swift                   # Auto-detects whether Sources/QuillPressPro exists
-└── Sources/
-    ├── QuillPressCore/             # [MIT] Complete open-source studio library
-    │   ├── Extensibility/
-    │   │   └── StudioExtensionPoint.swift  # Pure protocol boundary (zero Pro imports)
-    │   ├── DesignSystem.swift      # Paper / Studio / Midnight themes
-    │   ├── Models.swift
-    │   ├── AppState.swift
-    │   ├── Services/               # WordPress Auto-Discovery, Gutenberg HTML, Keychain, OAuth, AI
-    │   └── Views/                  # MainStudioView, WYSIWYG RichEditorWebView, PublishSheetView, ⌘K
-    ├── QuillPressApp/              # [MIT] Community Edition macOS executable
-    │   └── QuillPressApp.swift
-    │
-    ├── QuillPressPro/              # [Commercial — see LICENSE-PRO.md] Plug-in module
-    │   ├── LICENSE-PRO.md
-    │   ├── ProModule.swift         # Registers ProExtensionProvider into StudioExtensionRegistry
-    │   ├── Discovery/              # 3-tier URL Article Extractor + RSS News Wire Hub
-    │   ├── Copilot/                # Inline WYSIWYG passage-level AI rewrite engine
-    │   ├── Publishing/             # Live Google SERP & X/LinkedIn/WhatsApp Social Cards
-    │   └── Settings/               # Pro License & Team Edition view
-    └── QuillPressProApp/           # [Commercial] Pro macOS executable
-        └── QuillPressProApp.swift  # Calls QuillPressProModule.register() at startup
-```
+| Area | Community | Activated Pro |
+| --- | --- | --- |
+| Writing, tabs, local history, Trash, backup and recovery | Yes | Yes |
+| WordPress blogs, media, sync, pre-flight and offline queue | Yes | Yes |
+| Markdown and HTML tools, cropping, text usage estimate | Yes | Yes |
+| Basic AI writing and whole-story comparison | Yes | Yes |
+| Feed reading, URL extraction, passage copilot and social previews | No | Yes |
+| Planner, shared folder, assignments, CSV reporting and related links | No | Yes |
+| Theme mirroring, assisted covers and editorial metadata | No | Yes |
 
----
+The shared library includes shared presentation code, some paid tool implementations and capability checks. It never imports the commercial module. The commercial provider supplies extraction, feed discovery, passage rewriting, previews and device activation. The new workflow opens generated stories in pre-flight for review. Neither edition performs unattended live AI publication.
 
-## Feature Boundary
+## Compatibility
 
-| Capability | Community (`Core/` · MIT) | Pro (`Pro/` · Commercial) |
-| --- | :---: | :---: |
-| Editorial Paper, Studio & Midnight Themes + Focus Mode (`⌘\`) | Yes | Yes |
-| Visual WYSIWYG Canvas + `/` Slash Menu + Drag-and-Drop Inline Images | Yes | Yes |
-| Clean WordPress Gutenberg Block Export + Auto Media Upload | Yes | Yes |
-| Smart WordPress Auto-Discovery (`/stories`) + Browser Sign-In (`quillpress://`) | Yes | Yes |
-| BYOK + OAuth 2.0 PKCE AI Drafting (Gemini, Claude, OpenAI, OpenRouter, Ollama) | Yes | Yes |
-| Human-Voice Em-Dash Sanitizer & Editorial Readiness Ring | Yes | Yes |
-| `⌘K` Command Palette & Publish Pre-Flight (Draft / Review / Schedule / Publish) | Yes | Yes |
-| **3-Tier URL-to-Story Article Extractor** (JSON-LD + DOM + Reader fallback) | — | **Pro** |
-| **Inline WYSIWYG Passage AI Copilot** (Floating `✦ AI Rewrite ▾` + Inline Diff) | — | **Pro** |
-| **News Wire & RSS Discovery Hub** (Magazine card grid + 1-click drafting) | — | **Pro** |
-| **Live Google Search (SERP) & Social Share Card Previews** | — | **Pro** |
-| **Urgent 1-Click Draft & Live Publish** | — | **Pro** |
-| **Custom Theme Meta Sync** (Key Takeaways & Spotlight Callout) | — | **Pro** |
-
----
-
-## How to Publish the Public MIT GitHub Repo
-
-`Package.swift` automatically detects whether `Sources/QuillPressPro/` is present:
-
-1. **Public MIT Repo (`github.com/arunpd/quillpress`):** Include everything **except** `Sources/QuillPressPro/` and `Sources/QuillPressProApp/`. Anyone cloning the repo runs `swift build` or `./scripts/build_app_bundle.sh core` and gets a clean, fully functional MIT macOS app with zero broken buttons or dead code.
-2. **Private Pro Repo (`wpoid.com/quillpress-pro`):** Keep `Sources/QuillPressPro/` and `Sources/QuillPressProApp/` in a private repository (or private submodule mounted into `Sources/`). Running `./scripts/build_app_bundle.sh pro` automatically builds `QuillPress Pro.app` and `QuillPress-Pro-1.0.0.dmg`.
+The packaged callbacks are quillpress-core and quillpress-pro. Raw SwiftPM executables do not register URL schemes. Use packaged apps to test browser sign-in. The combined build exports Community using an explicit list of approved files.

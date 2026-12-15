@@ -142,7 +142,7 @@ struct BriefGeneratorSheetView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "bolt.fill")
                                 .foregroundStyle(palette.accent)
-                            Text("Urgent story: publish directly to \(state.activeSite?.name ?? "WordPress") immediately")
+                            Text("Open pre-flight review for \(state.activeSite?.name ?? "WordPress")")
                                 .font(.system(size: 12.5, weight: .medium))
                         }
                     }
@@ -163,7 +163,7 @@ struct BriefGeneratorSheetView: View {
                     dismiss()
                     Task { await state.draftFromURLIntoCurrentStory(sourceURL: u, angle: a, pastedNotes: n, publishNow: pub, createNewDraft: true) }
                 } label: {
-                    Label(urgentPublish ? "Draft & Publish Now" : "Draft Story", systemImage: urgentPublish ? "bolt.fill" : "sparkles")
+                    Label(urgentPublish ? "Draft & Review" : "Draft Story", systemImage: urgentPublish ? "bolt.fill" : "sparkles")
                 }
                 .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: true))
                 .disabled(state.isBusy || (sourceURL.trimmingCharacters(in: .whitespaces).isEmpty && angle.trimmingCharacters(in: .whitespaces).isEmpty && notes.trimmingCharacters(in: .whitespaces).isEmpty))

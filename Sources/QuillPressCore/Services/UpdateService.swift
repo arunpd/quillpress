@@ -101,16 +101,10 @@ public enum UpdateService {
             guard !savedKey.isEmpty else {
                 throw UpdateServiceError.missingProLicense
             }
-            var comps = URLComponents(string: proDownloadEndpoint)
-            var items = [URLQueryItem(name: "key", value: savedKey)]
-            if !savedInstance.isEmpty {
-                items.append(URLQueryItem(name: "instance", value: savedInstance))
-            }
-            comps?.queryItems = items
-            guard let built = comps?.url else { throw UpdateServiceError.invalidEndpoint }
-            targetURL = built
+            guard let endpoint = URL(string: proDownloadEndpoint) else { throw UpdateServiceError.invalidEndpoint }
+            return try await streamInstallerToDownloads(from: endpoint, preferredFilename: "QuillPress-Pro.dmg", key: savedKey, instance: savedInstance)
         } else {
-            guard let built = URL(string: info.downloadUrl) else {
+            guard let built = URL(string: info.downloadUrl), built.scheme == "https", built.host == "github.com", built.path.hasPrefix("/arunpd/quillpress/releases/") else {
                 throw UpdateServiceError.invalidEndpoint
             }
             targetURL = built
@@ -159,22 +153,23 @@ public enum UpdateService {
             throw UpdateServiceError.unauthorizedDownload("Please paste your Dodo Payments license key first.")
         }
 
-        var comps = URLComponents(string: proDownloadEndpoint)
-        comps?.queryItems = [URLQueryItem(name: "key", value: cleaned)]
-        guard let url = comps?.url else { throw UpdateServiceError.invalidEndpoint }
-
-        let downloaded = try await streamInstallerToDownloads(
-            from: url,
-            preferredFilename: "QuillPress-Pro-latest.dmg"
-        )
+        guard let url = URL(string: proDownloadEndpoint) else { throw UpdateServiceError.invalidEndpoint }
+        let downloaded = try await streamInstallerToDownloads(from: url, preferredFilename: "QuillPress-Pro.dmg", key: cleaned)
 
         // Pre-populate shared Keychain so QuillPress Pro opens with the user's key ready to activate in 1 click
-        _ = KeychainHelper.save(cleaned, account: "quillpress.pro.license.key")
+        if KeychainHelper.read(account:"quillpress.pro.license.instanceId").isEmpty &&
+            KeychainHelper.read(account:"quillpress.pro.license.key").isEmpty {
+            try KeychainHelper.requireSave(cleaned, account: "quillpress.pro.license.key")
+        }
         return downloaded
     }
 
-    private static func streamInstallerToDownloads(from url: URL, preferredFilename: String) async throws -> URL {
+    private static func streamInstallerToDownloads(from url: URL, preferredFilename: String, key: String? = nil, instance: String = "") async throws -> URL {
         var req = URLRequest(url: url)
+        if let key {
+            req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+            if !instance.isEmpty { req.setValue(instance, forHTTPHeaderField: "X-License-Instance") }
+        }
         req.timeoutInterval = 120
         req.setValue("QuillPress/\(currentAppVersion) (macOS)", forHTTPHeaderField: "User-Agent")
 
@@ -196,22 +191,18 @@ public enum UpdateService {
 
         let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let suggested = response.suggestedFilename?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = (suggested?.hasSuffix(".dmg") == true) ? suggested! : preferredFilename
-
-        var destination = downloadsDir.appendingPathComponent(finalName)
-        if FileManager.default.fileExists(atPath: destination.path) {
+        let name = key == nil ? "QuillPress" : "QuillPress-Pro"
+        let destination = downloadsDir.appendingPathComponent("\(name)-\(UUID().uuidString).dmg")
+        try FileManager.default.moveItem(at: tempURL, to: destination)
+        let verifier = Process()
+        verifier.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verifier.arguments = ["--verify", "--strict", "-R=anchor apple generic and certificate leaf[subject.OU] = \"NMZF4L6Z9S\"", destination.path]
+        try verifier.run()
+        verifier.waitUntilExit()
+        guard verifier.terminationStatus == 0 else {
             try? FileManager.default.removeItem(at: destination)
+            throw UpdateServiceError.downloadFailed("Unexpected installer signature.")
         }
-        do {
-            try FileManager.default.moveItem(at: tempURL, to: destination)
-        } catch {
-            // Fallback unique filename if an existing DMG is currently mounted
-            let stem = (finalName as NSString).deletingPathExtension
-            destination = downloadsDir.appendingPathComponent("\(stem)-\(Int(Date().timeIntervalSince1970)).dmg")
-            try FileManager.default.moveItem(at: tempURL, to: destination)
-        }
-
         let finalDestination = destination
         _ = await MainActor.run {
             NSWorkspace.shared.open(finalDestination)

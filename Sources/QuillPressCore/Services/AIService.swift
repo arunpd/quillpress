@@ -100,9 +100,9 @@ public enum AIService {
                 refreshToken: config.oauthRefreshToken,
                 settings: config.oauthSettings
             )
-            KeychainHelper.save(refreshed.accessToken, account: config.provider.oauthAccessTokenAccount)
+            try KeychainHelper.requireSave(refreshed.accessToken, account: config.provider.oauthAccessTokenAccount)
             if let newRefresh = refreshed.refreshToken, !newRefresh.isEmpty {
-                KeychainHelper.save(newRefresh, account: config.provider.oauthRefreshTokenAccount)
+                try KeychainHelper.requireSave(newRefresh, account: config.provider.oauthRefreshTokenAccount)
             }
             let updatedConfig = config.withUpdatedOAuthTokens(
                 accessToken: refreshed.accessToken,
@@ -287,7 +287,9 @@ public enum AIService {
 
     /// Clean raw completion entrypoint reusable by Core and Pro extensions
     public static func complete(systemPrompt: String, userPrompt: String, config: AIRequestConfig, expectJSON: Bool) async throws -> String {
-        try await withOAuthRefreshIfNeeded(config: config) { activeConfig in
+        let input = UsageMeter.tokens(systemPrompt + userPrompt)
+        try await UsageMeter.shared.charge(input, enforce: true)
+        let result = try await withOAuthRefreshIfNeeded(config: config) { activeConfig in
             switch activeConfig.provider {
             case .gemini:
                 return try await callGemini(systemPrompt: systemPrompt, userPrompt: userPrompt, config: activeConfig, expectJSON: expectJSON)
@@ -315,6 +317,8 @@ public enum AIService {
                 return try await callOllama(systemPrompt: systemPrompt, userPrompt: userPrompt, config: activeConfig, expectJSON: expectJSON)
             }
         }
+        try await UsageMeter.shared.charge(UsageMeter.tokens(result), enforce: false)
+        return result
     }
 
     private static func callGemini(systemPrompt: String, userPrompt: String, config: AIRequestConfig, expectJSON: Bool) async throws -> String {
@@ -544,15 +548,15 @@ public enum AIService {
                 : decoded.endSummary
         )
         return AIGeneratedArticle(
-            headline: EditorialHTMLConverter.stripLongDashes(decoded.headline),
+            headline: decoded.headline,
             slug: EditorialHTMLConverter.slugify(decoded.slug.isEmpty ? decoded.headline : decoded.slug),
-            excerpt: EditorialHTMLConverter.stripLongDashes(decoded.excerpt),
-            htmlBody: EditorialHTMLConverter.stripLongDashes(extracted.bodyHTML),
-            keyTakeaways: decoded.keyTakeaways.map { EditorialHTMLConverter.stripLongDashes($0) },
-            spotlightFact: EditorialHTMLConverter.stripLongDashes(decoded.spotlightFact),
-            metaDescription: EditorialHTMLConverter.stripLongDashes(decoded.metaDescription),
+            excerpt: decoded.excerpt,
+            htmlBody: extracted.bodyHTML,
+            keyTakeaways: decoded.keyTakeaways.map { $0 },
+            spotlightFact: decoded.spotlightFact,
+            metaDescription: decoded.metaDescription,
             suggestedCategory: decoded.suggestedCategory,
-            imageAltText: EditorialHTMLConverter.stripLongDashes(decoded.imageAltText),
+            imageAltText: decoded.imageAltText,
             endSummary: resolvedSummary
         )
     }
@@ -632,8 +636,8 @@ public enum AIService {
             throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not parse AI summary response. Try again."])
         }
         return (
-            summary: EditorialHTMLConverter.stripLongDashes(decoded.summary),
-            bullets: decoded.bullets.map { EditorialHTMLConverter.stripLongDashes($0) }.filter { !$0.isEmpty }
+            summary: decoded.summary,
+            bullets: decoded.bullets.map { $0 }.filter { !$0.isEmpty }
         )
     }
 
@@ -784,5 +788,17 @@ public enum AIService {
             }
         }
         throw NSError(domain: "QuillPress.AI", code: 500, userInfo: [NSLocalizedDescriptionKey: "OpenAI image generation did not succeed."])
+    }
+}
+
+actor UsageMeter {
+    static let shared = UsageMeter()
+    static func tokens(_ text: String) -> Int { (text.utf8.count + 3) / 4 }
+    func charge(_ count: Int, enforce: Bool) throws {
+        let defaults = UserDefaults.standard
+        let limit = defaults.integer(forKey: "qp.studio.limit")
+        let total = defaults.integer(forKey: "qp.studio.used") + count
+        if enforce && limit > 0 && total > limit { throw StudioError("Estimated text usage limit reached. Review Tools before continuing.") }
+        defaults.set(total, forKey: "qp.studio.used")
     }
 }

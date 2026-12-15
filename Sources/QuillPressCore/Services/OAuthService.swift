@@ -12,13 +12,13 @@ struct OAuthTokenResult: Sendable {
 /// Handles macOS native custom URL callbacks (quillpress://wp-callback) for WordPress Application Passwords
 public final class NativeURLCallbackBroker {
     public static let shared = NativeURLCallbackBroker()
+    static var scheme: String { Bundle.main.bundleIdentifier?.hasSuffix("QuillPressPro") == true ? "quillpress-pro" : "quillpress-core" }
     private let lock = NSLock()
     private var wpWaiterId: UUID?
     private var wpContinuation: CheckedContinuation<(username: String, appPassword: String), Error>?
 
     @discardableResult
-    func registerWordPressWaiter(_ cont: CheckedContinuation<(username: String, appPassword: String), Error>) -> UUID {
-        let token = UUID()
+    func registerWordPressWaiter(token: UUID, _ cont: CheckedContinuation<(username: String, appPassword: String), Error>) -> UUID {
         lock.lock()
         let previous = wpContinuation
         wpWaiterId = token
@@ -42,13 +42,14 @@ public final class NativeURLCallbackBroker {
     }
 
     public func handleIncomingURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "quillpress" else { return false }
+        guard url.scheme?.lowercased() == Self.scheme, url.host == "wp-callback" else { return false }
         guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let items = comps.queryItems ?? []
         let userLogin = items.first(where: { $0.name == "user_login" })?.value ?? ""
         let password = items.first(where: { $0.name == "password" })?.value ?? ""
-
+        guard let value = items.first(where: { $0.name == "state" })?.value, let nonce = UUID(uuidString: value) else { return false }
         lock.lock()
+        guard wpWaiterId == nonce else { lock.unlock(); return false }
         let cont = wpContinuation
         wpContinuation = nil
         wpWaiterId = nil
@@ -84,7 +85,8 @@ enum OAuthService {
         let hostName = Host.current().localizedName ?? "Mac"
         let appName = "QuillPress (\(hostName))"
         let appUUID = "7c4e9b2a-3f81-4d90-a52e-91b7c3e4f201"
-        let callbackSchemeURL = "quillpress://wp-callback"
+        let nonce = UUID()
+        let callbackSchemeURL = "\(NativeURLCallbackBroker.scheme)://wp-callback?state=\(nonce.uuidString)"
 
         var clean = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while clean.hasSuffix("/") { clean.removeLast() }
@@ -100,7 +102,7 @@ enum OAuthService {
         }
 
         return try await withCheckedThrowingContinuation { continuation in
-            let token = NativeURLCallbackBroker.shared.registerWordPressWaiter(continuation)
+            let token = NativeURLCallbackBroker.shared.registerWordPressWaiter(token: nonce, continuation)
             DispatchQueue.main.async {
                 NSWorkspace.shared.open(authURL)
             }

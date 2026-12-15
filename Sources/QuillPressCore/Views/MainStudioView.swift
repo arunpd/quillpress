@@ -6,6 +6,7 @@ public struct MainStudioView: View {
     @State private var hoveredDraftId: UUID? = nil
     @State private var hoveredSection: SidebarSection? = nil
     @State private var showBlogSwitcher = false
+    @State private var narrow = false
     @State private var blogSwitcherHover = false
 
     public init(state: AppState) {
@@ -16,41 +17,21 @@ public struct MainStudioView: View {
     private var ext: StudioExtensionRegistry { StudioExtensionRegistry.shared }
 
     public var body: some View {
+        let _ = state.licenseRevision
         ZStack {
-            if state.sites.isEmpty && state.drafts.isEmpty && state.selectedSection != .wire {
-                welcomeStudioView
-                    .ignoresSafeArea(.container, edges: .top)
-            } else {
-                HStack(spacing: 0) {
-                    if !state.isFocusMode {
-                        editorialSidebar
-                            .frame(width: 228)
-                            .transition(.move(edge: .leading))
-                        Rectangle().fill(palette.hairline).frame(width: 1)
-                    }
-
-                    if state.selectedSection == .wire {
-                        if let wireView = ext.provider.makeDiscoveryWireView(state: state) {
-                            wireView
-                        } else {
-                            ProWirePreviewView(state: state)
-                        }
-                    } else {
-                        if !state.isFocusMode {
-                            storyListColumn
-                                .frame(width: 288)
-                                .transition(.move(edge: .leading))
-                            Rectangle().fill(palette.hairline).frame(width: 1)
-                        }
-
-                        if let draftId = state.selectedDraftId, state.draftIndex(for: draftId) != nil {
-                            EditorStudioView(state: state, draftId: draftId)
-                        } else {
-                            emptyCanvasState
-                        }
+            if let message = state.blocked {
+                VStack(spacing: 20) {
+                    Label("Library unavailable", systemImage: "lock.doc").font(.title)
+                    Text(message)
+                    if let store = state.store {
+                        Button("Recover previous save") { state.recoverLibrary() }
+                        Button("Show library in Finder") { NSWorkspace.shared.open(store.dir) }
                     }
                 }
-                .ignoresSafeArea(.container, edges: .top)
+            } else if state.sites.isEmpty && state.drafts.isEmpty && state.selectedSection != .wire {
+                StudioHome(state:state).ignoresSafeArea(.container,edges:.top)
+            } else {
+                workspace.ignoresSafeArea(.container,edges:.top)
             }
 
             // Floating Status / Progress / Error Toasts
@@ -62,6 +43,11 @@ public struct MainStudioView: View {
                     .transition(.opacity)
             }
         }
+        .tint(palette.accent)
+        .onChange(of:state.selectedDraftId,initial:true) { _, id in
+            if let id, !state.tabs.contains(id) { state.tabs.append(id) }
+        }
+        .sheet(item: $state.deskPanel) { panel in DeskView(state: state, panel: panel) }
         .background(palette.canvasBg)
         .preferredColorScheme(state.studioTheme.colorScheme)
         .sheet(isPresented: $state.showAddBlogSheet) {
@@ -88,158 +74,111 @@ public struct MainStudioView: View {
 
     // MARK: - Editorial Sidebar
 
-    private var editorialSidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Multi-Blog Switcher Header (clears macOS traffic lights cleanly)
-            blogSwitcherHeader
-                .padding(.horizontal, 14)
-                .padding(.top, 40)
-                .padding(.bottom, 12)
-
-            // Primary "New Story" Button
-            Button {
-                state.createNewStory()
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("New Story")
-                        .font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Text("⌘N")
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                        .opacity(0.85)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(palette.accentFill)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 16)
-
-            // Sections
-            VStack(spacing: 3) {
-                sidebarNavRow(.drafts, count: state.activeDraftsList.count)
-                if ext.has(.newsWireDiscovery) {
-                    sidebarNavRow(.wire, count: state.freshWireItems.count)
-                } else if state.showProFeaturePreviews {
-                    sidebarProPreviewRow(.wire)
-                }
-                sidebarNavRow(.scheduled, count: state.scheduledDrafts.count)
-                sidebarNavRow(.published, count: state.publishedDrafts.count)
-            }
-            .padding(.horizontal, 10)
-
-            Spacer()
-
-            if let update = state.availableUpdate, update.updateAvailable {
-                Button {
-                    state.showUpdateSheet = true
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.sage)
-                        Text("Update v\(update.latestVersion)")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(palette.inkPrimary)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(palette.inkMuted)
+    private var workspace: some View {
+        VStack(spacing:0) {
+            StudioToolbar(state:state,narrow:narrow)
+                .onGeometryChange(for:Bool.self) { $0.size.width <= 1190 } action: { narrow = $0 }
+            palette.hairline.frame(height:1)
+            GeometryReader { box in
+                let wire = state.selectedSection == .wire
+                let assistant = !wire && state.assistantOpen && !state.isFocusMode && state.selectedDraft != nil
+                let showList = !wire && !state.isFocusMode && state.listVisible
+                let listWidth = min(state.listWidth, max(200, box.size.width - (assistant ? 756 : 680)))
+                let showNav = !state.isFocusMode && state.sidebarVisible && (!assistant || !showList || box.size.width > 1190 || state.preferNav)
+                let navWidth = min(state.sidebarWidth, max(175,box.size.width - (showList ? listWidth : 0) - (assistant ? 788 : 510)))
+                HStack(spacing:0) {
+                    if showNav {
+                        editorialSidebar.frame(width:navWidth)
+                        StudioDivider(width:$state.sidebarWidth,bounds:175...290,color:palette.hairline)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(palette.cardBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.sage.opacity(0.45), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
-            }
-
-            Rectangle().fill(palette.hairline).frame(height: 1)
-
-            // Footer: Active AI Model Badge, Edition Pill & Preferences
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text(ext.edition.badgeLabel.uppercased())
-                        .font(.system(size: 9.5, weight: .bold))
-                        .tracking(0.6)
-                        .foregroundStyle(ext.isPro ? palette.accent : palette.inkSecondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(ext.isPro ? palette.accentSoft : palette.elevatedBg)
-                        .clipShape(Capsule())
-                    Spacer()
-                    if !ext.isPro && state.showProFeaturePreviews {
-                        Button {
-                            state.activeProUpgradeTopic = .upgrade
-                        } label: {
-                            Text("Upgrade ✦")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(palette.accent)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2.5)
-                                .background(palette.accentSoft)
-                                .clipShape(Capsule())
+                    if wire {
+                        if let view = ext.provider.makeDiscoveryWireView(state:state) { view }
+                        else { ProWirePreviewView(state:state) }
+                    } else {
+                        if showList && !(assistant && showNav && box.size.width <= 1190) {
+                            storyListColumn.frame(width:listWidth)
+                            StudioDivider(width:$state.listWidth,bounds:200...365,color:palette.hairline)
                         }
-                        .buttonStyle(.plain)
-                        .help("Explore QuillPress Pro or paste a license key")
-                    }
-                }
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(state.hasAICredentialsConfigured() ? palette.sage : palette.amber)
-                        .frame(width: 7, height: 7)
-                    Text(state.selectedModel)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(1)
-                    Spacer()
-                    SettingsLink {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 13))
-                            .foregroundStyle(palette.inkSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Preferences (⌘,)")
-                }
-
-                if let site = state.activeSite {
-                    HStack(spacing: 6) {
-                        Image(systemName: "person.crop.circle")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.inkMuted)
-                        Text(site.authorDisplayName.isEmpty ? site.username : site.authorDisplayName)
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.inkMuted)
-                            .lineLimit(1)
-                        Spacer()
-                        Button {
-                            Task { await state.syncWordPress() }
-                        } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.inkMuted)
-                                .rotationEffect(.degrees(state.isSyncing ? 360 : 0))
-                                .animation(state.isSyncing ? .linear(duration: 1).repeatForever(autoreverses: false) : .default, value: state.isSyncing)
+                        VStack(spacing:0) {
+                            if !state.isFocusMode && state.tabs.count > 1 { StudioTabs(state:state) }
+                            if let draft = state.selectedDraft {
+                                if state.preview { StoryPreview(state:state,story:draft) }
+                                else if draft.protectedBlocks { BlockEditor(state:state,story:draft) }
+                                else { EditorStudioView(state:state,draftId:draft.id) }
+                            } else { emptyCanvasState }
+                        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                        if assistant {
+                            palette.hairline.frame(width:1)
+                            StudioAssistant(state:state).frame(width:278)
                         }
-                        .buttonStyle(.plain)
-                        .help("Sync posts & categories")
                     }
                 }
             }
-            .padding(14)
-        }
-        .background(palette.sidebarBg)
+        }.background(palette.canvasBg)
     }
 
-    /// Custom SwiftUI Button + Popover switcher (never flattened by AppKit NSPopUpButton)
+    private var editorialSidebar: some View {
+        VStack(alignment:.leading,spacing:0) {
+            blogSwitcherHeader.padding(.horizontal,12).padding(.vertical,18)
+            ScrollView {
+                VStack(alignment:.leading,spacing:3) {
+                    groupLabel("Stories")
+                    nav("All stories","tray.full",state.allStories,state.activeSiteDrafts.count) {
+                        state.resetWorkspace(); state.selectedSection = .drafts; state.allStories = true; state.preferNav = false
+                        state.selectedDraftId = state.activeSiteDrafts.sorted { $0.updatedAt > $1.updatedAt }.first?.id
+                        state.listVisible = true
+                    }
+                    ForEach([SidebarSection.drafts,.scheduled,.published]) { section in
+                        nav(section.rawValue,section.icon,state.selectedSection == section && !state.allStories,draftsForSection(section).count) {
+                            state.resetWorkspace(); state.selectedSection = section; state.listVisible = true; state.preferNav = false
+                            let items = draftsForSection(section)
+                            if !items.contains(where: { $0.id == state.selectedDraftId }) { state.selectedDraftId = items.first?.id }
+                        }
+                    }
+                    nav("Trash","trash",false,state.desk.trash.count) { state.showingTrash = true; state.deskPanel = .library }
+                    groupLabel("Workspace").padding(.top,19)
+                    nav("Library","books.vertical",false) { state.deskPanel = .library }
+                    nav("Editing tools","slider.horizontal.3",false) { state.deskPanel = .tools }
+                    if state.paidTools {
+                        nav("News Wire","antenna.radiowaves.left.and.right",state.selectedSection == .wire,state.freshWireItems.count) { state.resetWorkspace(); state.selectedSection = .wire }
+                        nav("Calendar","calendar",false) { state.deskPanel = .calendar }
+                        nav("Insights","chart.bar",false) { state.deskPanel = .insights }
+                        nav("Newsroom","person.2",false) { state.deskPanel = .newsroom }
+                    } else if state.showProFeaturePreviews && !ext.isPro {
+                        nav("Explore Pro","sparkles",false) { state.activeProUpgradeTopic = .upgrade }
+                    }
+                }.padding(.horizontal,10)
+            }
+            if let update = state.availableUpdate, update.updateAvailable {
+                Button("Update to "+update.latestVersion) { state.showUpdateSheet = true }.padding(14)
+            }
+            if state.activeSite != nil {
+                nav(state.isSyncing ? "Syncing…" : "Sync blog","arrow.triangle.2.circlepath",false) { Task { await state.syncWordPress() } }.padding(.horizontal,10)
+            }
+            Divider().padding(.horizontal,16).padding(.vertical,8)
+            HStack {
+                SettingsLink { Label("Settings",systemImage:"gearshape").font(.system(size:13)) }
+                Spacer()
+                Text(ext.isPro ? "PRO" : "STUDIO").font(.system(size:10,weight:.semibold)).tracking(1.2)
+            }.foregroundStyle(palette.inkSecondary).buttonStyle(.plain).padding(.horizontal,20).padding(.bottom,18).padding(.top,5)
+        }.background(palette.sidebarBg)
+    }
+    private func groupLabel(_ title:String) -> some View {
+        Text(title.uppercased()).font(.system(size:10.5,weight:.semibold)).tracking(1.3).foregroundStyle(palette.inkMuted).padding(.leading,11).padding(.bottom,6)
+    }
+    private func nav(_ title:String,_ symbol:String,_ active:Bool,_ count:Int = 0,action:@escaping () -> Void) -> some View {
+        Button(action:action) {
+            HStack(spacing:10) {
+                Image(systemName:symbol).frame(width:17)
+                Text(title).lineLimit(1)
+                Spacer(minLength:2)
+                if count > 0 { Text(String(count)).font(.system(size:12)).monospacedDigit() }
+            }.font(.system(size:13.5,weight:active ? .semibold : .regular))
+            .foregroundStyle(active ? palette.accent : palette.inkSecondary)
+            .padding(.horizontal,10).frame(height:35).background(active ? palette.accentSoft : Color.clear,in:RoundedRectangle(cornerRadius:7)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
     private var blogSwitcherHeader: some View {
         Button {
             showBlogSwitcher.toggle()
@@ -252,11 +191,11 @@ public struct MainStudioView: View {
                     size: 28
                 )
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(state.activeSite?.name ?? "QuillPress")
+                    Text(state.activeSite?.name ?? "On My Mac")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(palette.inkPrimary)
                         .lineLimit(1)
-                    Text(state.activeSite?.hostLabel ?? "Add a WordPress blog")
+                    Text(state.activeSite?.hostLabel ?? "Local drafts")
                         .font(.system(size: 10.5))
                         .foregroundStyle(palette.inkMuted)
                         .lineLimit(1)
@@ -355,358 +294,75 @@ public struct MainStudioView: View {
         }
     }
 
-    private func sidebarProPreviewRow(_ section: SidebarSection) -> some View {
-        let active = state.selectedSection == section
-        let hovered = hoveredSection == section
-        return Button {
-            state.selectedSection = section
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: section.icon)
-                    .font(.system(size: 13, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? palette.accent : palette.inkSecondary)
-                    .frame(width: 18)
-                Text(section.rawValue)
-                    .font(.system(size: 13, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? palette.inkPrimary : palette.inkSecondary)
-                Spacer()
-                Text("PRO")
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(0.5)
-                    .foregroundStyle(palette.accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(palette.accentSoft)
-                    .clipShape(Capsule())
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(active ? palette.cardBg : (hovered ? palette.elevatedBg.opacity(0.65) : Color.clear))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(active ? palette.hairline : Color.clear, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hoveredSection = $0 ? section : (hoveredSection == section ? nil : hoveredSection) }
-    }
-
-    private func sidebarNavRow(_ section: SidebarSection, count: Int) -> some View {
-        let active = state.selectedSection == section
-        let hovered = hoveredSection == section
-        return Button {
-            state.selectedSection = section
-            if section != .wire {
-                let list = draftsForSection(section)
-                if state.selectedDraftId == nil || !list.contains(where: { $0.id == state.selectedDraftId }) {
-                    state.selectedDraftId = list.first?.id
-                }
-            }
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: section.icon)
-                    .font(.system(size: 13, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? palette.accent : palette.inkSecondary)
-                    .frame(width: 18)
-                Text(section.rawValue)
-                    .font(.system(size: 13, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? palette.inkPrimary : palette.inkSecondary)
-                Spacer()
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundStyle(active ? palette.accent : palette.inkMuted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(active ? palette.accentSoft : palette.elevatedBg.opacity(0.7))
-                        .clipShape(Capsule())
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(active ? palette.cardBg : (hovered ? palette.elevatedBg.opacity(0.65) : Color.clear))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(active ? palette.hairline : Color.clear, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hoveredSection = $0 ? section : nil }
-    }
-
-    // MARK: - Rich Story Card List
-
     private var storyListColumn: some View {
-        let items = draftsForSection(state.selectedSection)
-        return VStack(spacing: 0) {
-            // Unified 52pt header matching studioTopBar hairline to the exact pixel
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.inkMuted)
-                TextField("Search \(state.selectedSection.rawValue.lowercased())…", text: $state.searchText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(palette.inkPrimary)
-                if !state.searchText.isEmpty {
-                    Button { state.searchText = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.inkMuted)
+        let items = state.allStories ? (state.activeDraftsList + state.scheduledDrafts + state.publishedDrafts).sorted { $0.updatedAt > $1.updatedAt } : draftsForSection(state.selectedSection)
+        return VStack(alignment:.leading,spacing:0) {
+            HStack {
+                Text(state.allStories ? "All stories" : state.selectedSection.rawValue).font(.system(size:23,weight:.bold,design:.serif)).foregroundStyle(palette.inkPrimary)
+                Spacer()
+                Button { state.createNewStory() } label: { Image(systemName:"square.and.pencil").font(.system(size:16)) }.buttonStyle(.plain).help("New story (⌘N)").accessibilityLabel("New story")
+            }.padding(.horizontal,18).padding(.top,19)
+            HStack {
+                Image(systemName:"magnifyingglass")
+                TextField("Search stories",text:$state.searchText).textFieldStyle(.plain).foregroundStyle(palette.inkPrimary)
+                if !state.searchText.isEmpty { Button { state.searchText = "" } label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain) }
+            }.foregroundStyle(palette.inkMuted).padding(.horizontal,10).frame(height:32).background(palette.elevatedBg,in:RoundedRectangle(cornerRadius:7)).padding(.horizontal,14).padding(.vertical,14)
+            ScrollView {
+                LazyVStack(spacing:4) {
+                    if items.isEmpty {
+                        Text(state.searchText.isEmpty ? "No stories here yet." : "No matching stories.").foregroundStyle(palette.inkMuted).padding(.top,32)
                     }
-                    .buttonStyle(.plain)
-                }
+                    ForEach(items) { item in storyCardRow(item) }
+                }.padding(.horizontal,9)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(palette.cardBg)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
-            .padding(.horizontal, 12)
-            .frame(height: 52)
-
-            Rectangle().fill(palette.hairline).frame(height: 1)
-
-            if items.isEmpty {
-                VStack(spacing: 10) {
-                    Spacer()
-                    Image(systemName: state.selectedSection.icon)
-                        .font(.system(size: 26))
-                        .foregroundStyle(palette.inkMuted.opacity(0.7))
-                    Text("No \(state.selectedSection.rawValue.lowercased()) yet")
-                        .font(.system(size: 14, weight: .semibold, design: .serif))
-                        .foregroundStyle(palette.inkSecondary)
-                    if state.selectedSection == .drafts {
-                        Button("Start a Story") { state.createNewStory() }
-                            .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
-                            .padding(.top, 4)
-                    }
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(items) { item in
-                            storyCardRow(item)
-                        }
-                    }
-                    .padding(10)
-                }
-            }
-        }
-        .background(palette.listBg)
+            Text("\(items.count) \(items.count == 1 ? "story" : "stories")").foregroundStyle(palette.inkMuted).font(.caption).padding(16)
+        }.background(palette.listBg)
     }
 
-    private func storyCardRow(_ item: ArticleDraft) -> some View {
+    private func storyCardRow(_ item:ArticleDraft) -> some View {
         let selected = state.selectedDraftId == item.id
         return Button {
             state.selectedDraftId = item.id
+            state.preview = false
         } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.title.isEmpty ? "Untitled Story" : item.title)
-                            .font(.system(size: 14, weight: .semibold, design: .serif))
-                            .foregroundStyle(item.title.isEmpty ? palette.inkMuted : palette.inkPrimary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-
-                        let snippet = item.excerpt.isEmpty ? item.plainText : item.excerpt
-                        if !snippet.isEmpty {
-                            Text(snippet)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.inkSecondary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                        }
-                    }
-                    Spacer(minLength: 2)
-
-                    if let local = item.featuredImageLocalPath, let nsImg = NSImage(contentsOfFile: local) {
-                        Image(nsImage: nsImg)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 48, height: 48)
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    } else if let remote = item.remoteFeaturedImageURL, let u = URL(string: remote) {
-                        AsyncImage(url: u) { phase in
-                            if case .success(let img) = phase {
-                                img.resizable().scaledToFill()
-                            } else {
-                                palette.elevatedBg
-                            }
-                        }
-                        .frame(width: 48, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(dotColor(for: item.status))
-                        .frame(width: 6, height: 6)
+            VStack(alignment:.leading,spacing:8) {
+                HStack {
+                    Circle().fill(dotColor(for:item.status)).frame(width:6,height:6)
                     Text(item.status.shortLabel)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(palette.inkMuted)
-                    Text("·").foregroundStyle(palette.inkMuted)
-                    Text("\(item.wordCount)w")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.inkMuted)
                     Spacer()
-                    if hoveredDraftId == item.id {
-                        HStack(spacing: 6) {
-                            Button { state.duplicateDraft(item) } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(palette.inkSecondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Duplicate")
-                            Button { state.deleteDraft(item) } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(palette.accent)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Delete draft")
-                        }
-                    } else {
-                        Text(item.updatedAt, style: .relative)
-                            .font(.system(size: 10))
-                            .foregroundStyle(palette.inkMuted)
-                    }
-                }
-            }
-            .padding(11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(selected ? palette.cardBg : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(selected ? palette.accent.opacity(0.45) : (hoveredDraftId == item.id ? palette.hairline : Color.clear), lineWidth: selected ? 1.25 : 1)
-            )
-            .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 6, y: 2)
+                    Text(item.scheduledDate ?? item.updatedAt,format:.dateTime.month(.abbreviated).day())
+                }.font(.system(size:11.5,weight:.medium)).foregroundStyle(selected ? palette.accent : palette.inkMuted)
+                Text(item.title.isEmpty ? "Untitled story" : item.title)
+                    .font(.system(size:16,weight:.semibold,design:.serif)).lineLimit(2).multilineTextAlignment(.leading).foregroundStyle(palette.inkPrimary)
+                if !item.excerpt.isEmpty { Text(item.excerpt).lineLimit(2).font(.system(size:12.5)).foregroundStyle(palette.inkSecondary).multilineTextAlignment(.leading) }
+                HStack {
+                    Text("\(item.wordCount) words")
+                    Spacer()
+                    if state.conflicts[item.id] != nil { Image(systemName:"exclamationmark.triangle") }
+                    if item.queued == true { Image(systemName:"tray.and.arrow.up") }
+                    if item.featuredImageLocalPath != nil || item.remoteFeaturedImageURL != nil { Image(systemName:"photo") }
+                }.foregroundStyle(palette.inkMuted).font(.system(size:11.5))
+            }.padding(13).frame(maxWidth:.infinity,alignment:.leading)
+                .background(selected ? palette.accentSoft : hoveredDraftId == item.id ? palette.elevatedBg : Color.clear,in:RoundedRectangle(cornerRadius:9))
+                .overlay(alignment:.leading) { if selected { Capsule().fill(palette.accent).frame(width:3,height:30) } }
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover { hoveredDraftId = $0 ? item.id : nil }
+        .contextMenu {
+            Button("Duplicate") { state.duplicateDraft(item) }
+            Button("Move to local Trash",role:.destructive) { state.deleteDraft(item) }
         }
-        .buttonStyle(.plain)
-        .onHover { hoveredDraftId = $0 ? item.id : nil }
+        .accessibilityAction(named:"Duplicate") { state.duplicateDraft(item) }
+        .accessibilityAction(named:"Move to Trash") { state.deleteDraft(item) }
     }
-
-    // MARK: - Empty States & Welcome Onboarding
 
     private var emptyCanvasState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "text.book.closed")
-                .font(.system(size: 38))
-                .foregroundStyle(palette.accent.opacity(0.75))
-            Text("A calm desk for your next story")
-                .font(.system(size: 24, weight: .bold, design: .serif))
-                .foregroundStyle(palette.inkPrimary)
-            Text("Start a fresh visual draft, turn any news URL into a human-written article, or press ⌘K to jump anywhere.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(palette.inkSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 440)
-            HStack(spacing: 12) {
-                Button { state.createNewStory() } label: {
-                    Label("New Story", systemImage: "square.and.pencil")
-                }
-                .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: true))
-
-                Button { state.showBriefGeneratorSheet = true } label: {
-                    Label("Draft with AI", systemImage: "sparkles")
-                }
-                .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
-            }
-            .padding(.top, 4)
+        VStack(spacing:18) {
+            Image(systemName:"doc.text").font(.system(size:32,weight:.light)).foregroundStyle(palette.accent)
+            Text("Choose a story or start a new one").font(.system(size:24,weight:.medium,design:.serif))
+            Button("New story") { state.createNewStory() }.buttonStyle(EditorialPillButtonStyle(palette:palette,isPrimary:true))
+            Button("Open sample story") { state.sampleStory() }.buttonStyle(.link)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.canvasBg)
     }
-
-    private var welcomeStudioView: some View {
-        VStack(spacing: 26) {
-            Spacer()
-            ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(LinearGradient(colors: [palette.accentFill, Color(hex: 0x8F2318)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 78, height: 78)
-                    .shadow(color: palette.accentFill.opacity(0.32), radius: 18, y: 8)
-                Text("Q")
-                    .font(.system(size: 44, weight: .bold, design: .serif))
-                    .foregroundStyle(Color(hex: 0xFAF8F4))
-            }
-
-            VStack(spacing: 8) {
-                Text(ext.isPro ? "Welcome to QuillPress Pro" : "Welcome to QuillPress")
-                    .font(.system(size: 32, weight: .bold, design: .serif))
-                    .foregroundStyle(palette.inkPrimary)
-                Text(ext.isPro
-                     ? "The native macOS editorial studio for WordPress.\nVisual WYSIWYG writing, inline AI editing, and 1-click Gutenberg publishing."
-                     : "The open-source editorial writing studio for WordPress.\nVisual WYSIWYG writing, multi-model AI drafting, and 1-click Gutenberg publishing.")
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(palette.inkSecondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-                    .frame(maxWidth: 580)
-            }
-
-            HStack(spacing: 12) {
-                welcomeFeaturePill("Visual WYSIWYG", icon: "doc.richtext")
-                welcomeFeaturePill(ext.has(.inlineAICopilot) ? "Inline AI Copilot" : "Multi-Model AI", icon: "sparkles")
-                welcomeFeaturePill("Any WordPress Blog", icon: "globe")
-                welcomeFeaturePill(ext.isPro ? "Pro Studio" : "100% Open Source", icon: ext.isPro ? "star.circle" : "lock.open")
-            }
-
-            HStack(spacing: 12) {
-                Button {
-                    state.showAddBlogSheet = true
-                } label: {
-                    Label("Connect Your WordPress Blog", systemImage: "plus.circle.fill")
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                }
-                .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: true))
-
-                Button {
-                    state.createNewStory()
-                } label: {
-                    Text("Start Writing Offline")
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                }
-                .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
-            }
-            .padding(.top, 6)
-
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.canvasBg)
-    }
-
-    private func welcomeFeaturePill(_ text: String, icon: String) -> some View {
-        Label(text, systemImage: icon)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(palette.inkSecondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(palette.sidebarBg)
-            .clipShape(Capsule())
-            .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
-    }
-
-    // MARK: - Floating Toasts & Live Progress
 
     private var floatingToasts: some View {
         VStack {
@@ -801,7 +457,7 @@ public struct MainStudioView: View {
 
     private func dotColor(for status: DraftStatus) -> Color {
         switch status {
-        case .published: return palette.sage
+        case .published, .privatePost: return palette.sage
         case .scheduled: return .blue
         case .pendingReview: return palette.amber
         case .aiDraft: return palette.accent

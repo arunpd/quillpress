@@ -4,3 +4,10 @@ dist/
 *.dmg
 *.DS_Store
 xcuserdata/
+
+.check.log
+.local.log
+.community.log
+.qa/
+.package.log
+*.log

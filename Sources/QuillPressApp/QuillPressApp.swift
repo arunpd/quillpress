@@ -3,6 +3,20 @@ import QuillPressCore
 import SwiftUI
 
 final class QuillPressAppDelegate: NSObject, NSApplicationDelegate {
+    weak var studio: AppState?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let studio, studio.blocked == nil else { return .terminateNow }
+        studio.saveStateImmediately()
+        guard studio.saveFailed || studio.isBusy else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = studio.saveFailed ? "Unsaved changes" : "A request is still running"
+        alert.informativeText = studio.saveFailed ? studio.saveLabel : "Quitting now may leave a WordPress upload unconfirmed."
+        alert.addButton(withTitle:"Keep Working")
+        alert.addButton(withTitle:"Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             _ = NativeURLCallbackBroker.shared.handleIncomingURL(url)
@@ -17,9 +31,9 @@ struct QuillPressCommunityApp: App {
     @State private var state = AppState()
 
     var body: some Scene {
-        WindowGroup("QuillPress") {
+        Window("QuillPress", id: "studio") {
             MainStudioView(state: state)
-                .frame(minWidth: 1080, minHeight: 700)
+                .frame(minWidth: 960, minHeight: 660)
                 .onOpenURL { url in
                     _ = NativeURLCallbackBroker.shared.handleIncomingURL(url)
                 }
@@ -27,6 +41,7 @@ struct QuillPressCommunityApp: App {
                     state.saveStateImmediately()
                 }
                 .onAppear {
+                    appDelegate.studio = state
                     state.scheduleAutomaticUpdateCheck()
                 }
         }
@@ -34,6 +49,7 @@ struct QuillPressCommunityApp: App {
         .defaultSize(width: 1320, height: 840)
         .commands {
             TextEditingCommands()
+            LibraryCommands(state: state)
 
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {

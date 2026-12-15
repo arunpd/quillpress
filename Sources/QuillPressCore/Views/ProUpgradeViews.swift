@@ -56,7 +56,7 @@ public enum ProFeatureTopic: String, Identifiable, Sendable {
     public var summary: String {
         switch self {
         case .newsWire:
-            return "Follow unlimited RSS newsrooms in a calm magazine grid, filter by beat, and launch AI drafts or 1-click Urgent Publish straight from the wire."
+            return "Follow unlimited RSS newsrooms in a calm magazine grid, filter by beat, and launch AI drafts or 1-click Draft & Review straight from the wire."
         case .urlExtractor:
             return "QuillPress Pro runs a 3-tier native extractor (JSON-LD, semantic DOM, and Reader fallback) so you never copy-paste messy web pages again."
         case .inlineCopilot:
@@ -148,7 +148,7 @@ struct ProWirePreviewView: View {
                         }
                         .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: true))
 
-                        Button("⚡ Urgent Publish") {
+                        Button("⚡ Draft & Review") {
                             state.activeProUpgradeTopic = .urlExtractor
                         }
                         .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
@@ -357,7 +357,7 @@ struct ProUpgradeSheetView: View {
                             .foregroundStyle(palette.inkMuted)
 
                         HStack(spacing: 8) {
-                            TextField("Paste your Dodo Payments license key", text: $licenseKeyInput)
+                            SecureField("Paste your Dodo Payments license key", text: $licenseKeyInput)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 12.5, design: .monospaced))
                                 .foregroundStyle(palette.inkPrimary)
@@ -487,7 +487,7 @@ struct CoreProUpgradeTabView: View {
                         .tracking(0.7)
                         .foregroundStyle(palette.inkMuted)
                     HStack(spacing: 8) {
-                        TextField("Paste license key to download QuillPress Pro", text: $licenseKeyInput)
+                        SecureField("Paste license key to download QuillPress Pro", text: $licenseKeyInput)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5, design: .monospaced))
                             .foregroundStyle(palette.inkPrimary)
@@ -553,7 +553,7 @@ struct CoreProUpgradeTabView: View {
                     featureRow("Inline WYSIWYG AI Passage Copilot", detail: "Highlight any paragraph to humanize, tighten, or expand with inline diff")
                     featureRow("Magazine News Wire & RSS Hub", detail: "Multi-feed discovery desk with 1-click AI story drafting")
                     featureRow("Live Google SERP & Social Share Cards", detail: "Real-time Google, X, LinkedIn, and WhatsApp previews before publishing")
-                    featureRow("Urgent 1-Click Publish & Theme Meta Sync", detail: "Breaking news workflow with Key Takeaways and Spotlight callouts")
+                    featureRow("Draft & Review & Theme Meta Sync", detail: "Breaking news workflow with Key Takeaways and Spotlight callouts")
                 }
             }
             .padding(22)

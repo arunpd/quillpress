@@ -313,7 +313,7 @@ public struct SettingsView: View {
                                     aiStatusMessage = saved
                                         ? "Saved \(state.selectedProvider.rawValue) API key to macOS Keychain."
                                         : "Could not save API key to macOS Keychain."
-                                    state.showToast("Saved \(state.selectedProvider.rawValue) API key to Keychain")
+                                    if saved { state.showToast("Saved \(state.selectedProvider.rawValue) API key to Keychain") }
                                 }
                                 .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: true))
                             }

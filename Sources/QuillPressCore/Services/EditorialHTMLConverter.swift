@@ -124,10 +124,10 @@ public enum EditorialHTMLConverter {
         if trimmed.isEmpty { return "<p></p>" }
         // If already HTML (any standard block element), normalize lightly and return
         if trimmed.range(of: #"^(?i)<(p|h[1-6]|div|figure|ul|ol|blockquote|table|hr|section|article)\b"#, options: .regularExpression) != nil {
-            return stripLongDashes(trimmed)
+            return trimmed
         }
 
-        let lines = stripLongDashes(trimmed).components(separatedBy: .newlines)
+        let lines = trimmed.components(separatedBy: .newlines)
         var out: [String] = []
         var i = 0
 
@@ -216,7 +216,7 @@ public enum EditorialHTMLConverter {
     /// Converts clean editor HTML into standard WordPress Gutenberg Block markup that renders cleanly on ANY WP theme.
     /// Idempotent: safely normalizes any pre-existing Gutenberg comments, block classes, or table figure wrappers.
     public static func toWordPressGutenbergHTML(_ editorHTML: String) -> String {
-        // Strip any pre-existing Gutenberg comments first so re-publishing is 100% idempotent
+        if editorHTML.contains("<!-- wp:") { return editorHTML }
         var html = editorHTML
             .replacingOccurrences(of: "(?is)<!--\\s*/?wp:[^>]*-->", with: "", options: .regularExpression)
             .replacingOccurrences(of: "(?is)<script[^>]*>.*?</script>", with: "", options: .regularExpression)
@@ -228,7 +228,7 @@ public enum EditorialHTMLConverter {
             // Remove empty placeholder figcaptions
             .replacingOccurrences(of: #"(?is)<figcaption[^>]*>\s*(?:<br\s*/?>\s*)*</figcaption>"#, with: "", options: .regularExpression)
 
-        html = stripLongDashes(html)
+
 
         // Inject self-contained inline styles onto custom QuillPress editorial blocks so they look identical on ANY WordPress theme
         html = applyInlineStylesToEditorialBlocks(html)
@@ -343,7 +343,7 @@ public enum EditorialHTMLConverter {
     /// Normalizes a 60-word summary into a clean, single-paragraph plain string with zero em-dashes or redundant "Summary:" prefix.
     public static func sanitizeEndSummary(_ raw: String) -> String {
         var text = stripHTML(raw)
-        text = stripLongDashes(text)
+
         text = text.replacingOccurrences(of: #"(?i)^summary\s*[:\-]\s*"#, with: "", options: .regularExpression)
         text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -417,6 +417,7 @@ public enum EditorialHTMLConverter {
 
     /// Cleans imported WordPress HTML (strips Gutenberg comments and duplicate table wrappers) for crisp editing in QuillPress WYSIWYG
     public static func fromWordPressHTML(_ wpHTML: String) -> String {
+        if wpHTML.contains("<!-- wp:") { return wpHTML }
         var clean = wpHTML.replacingOccurrences(of: "(?is)<!--\\s*/?wp:[^>]*-->", with: "", options: .regularExpression)
         clean = clean.replacingOccurrences(of: "(?is)<script[^>]*>.*?</script>", with: "", options: .regularExpression)
         clean = clean.replacingOccurrences(

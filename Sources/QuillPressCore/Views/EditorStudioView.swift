@@ -22,7 +22,7 @@ struct EditorStudioView: View {
     @State private var pastedNotesInput = ""
     @State private var showPasteNotes = false
     @State private var coverHover = false
-    @State private var showAIPolishPopover = false
+    @State private var showSummary = false
     @State private var hoveredTopControl: String? = nil
     @State private var hoveredStarterChip: String? = nil
     @State private var aiRewritePanel: InlineAIRewritePanelState? = nil
@@ -86,102 +86,51 @@ struct EditorStudioView: View {
         if let px = activeMirroredBlogTheme?.contentMaxWidthPx {
             return CGFloat(min(max(px, 640), 860))
         }
-        return 710
+        return state.writing.width
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
-                studioTopBar
-                Rectangle().fill(palette.hairline).frame(height: 1)
+
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 17) {
                         // Live WordPress Blog Masthead when "Blog Look" mirroring is enabled
                         if let site = state.activeSite, isBlogLookActive {
                             liveBlogMasthead(site: site, theme: activeMirroredBlogTheme)
                         }
 
                         // Calm starter bar ONLY on empty stories (or when explicitly opened to redraft from URL)
-                        if draft.isBlankStarter || showURLInlineBar {
+                        if showURLInlineBar {
                             starterBar
                         } else if !draft.sourceURL.isEmpty {
                             sourceAttributionRibbon
                         }
 
-                        // Cover Image Banner
-                        coverImageView
-
-                        // Beat Category & Reading Metadata
-                        HStack(spacing: 10) {
-                            categoryMenu
-                            Text("·").foregroundStyle(canvasInkMuted)
-                            Text("\(draft.wordCount) words · \(draft.readingMinutes) min read")
-                                .font(.system(size: 12))
-                                .foregroundStyle(canvasInkMuted)
-                            if let model = draft.aiProviderUsed {
-                                Text("·").foregroundStyle(canvasInkMuted)
-                                Label(model, systemImage: "sparkles")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(canvasInkMuted)
-                            }
-                            Spacer()
-                            if draft.longDashCount > 0 {
-                                Button {
-                                    state.stripAllLongDashes(in: draftId)
-                                } label: {
-                                    Label("Remove \(draft.longDashCount) long dash\(draft.longDashCount == 1 ? "" : "es")", systemImage: "wand.and.stars")
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(palette.amber)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 4)
-                                        .background(palette.amber.opacity(0.12))
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
+                        if !state.isFocusMode { storyActions }
 
                         // Magazine Serif Headline (adapts font & ink to mirrored blog theme)
-                        TextField("Article Title", text: binding.title, axis: .vertical)
-                            .font(.system(size: 36, weight: .bold, design: .serif))
+                        TextField("Story title", text: binding.title, axis: .vertical)
+                            .font(.system(size: 39, weight: .bold, design: .serif))
                             .foregroundStyle(canvasInkPrimary)
                             .textFieldStyle(.plain)
                             .lineSpacing(4)
-                            .onChange(of: draft.title) { oldVal, newVal in
-                                state.mutateDraft(id: draftId) { d in
-                                    let oldSlug = EditorialHTMLConverter.slugify(oldVal)
-                                    if d.remoteWPId == nil && (d.slug.isEmpty || d.slug == oldSlug) {
-                                        d.slug = EditorialHTMLConverter.slugify(newVal)
-                                    }
-                                    d.updatedAt = Date()
-                                }
-                            }
 
                         // Subtitle / Editorial Dek
-                        TextField("Add a crisp subtitle or lead summary…", text: binding.excerpt, axis: .vertical)
+                        TextField("Add a subtitle…", text: binding.excerpt, axis: .vertical)
                             .font(.system(size: 17.5, weight: .regular))
                             .foregroundStyle(canvasInkSecondary)
                             .textFieldStyle(.plain)
                             .lineSpacing(4)
-                            .onChange(of: draft.excerpt) { _, _ in
-                                state.mutateDraft(id: draftId) { d in
-                                    d.updatedAt = Date()
-                                }
-                            }
 
                         // Authentic Author Byline Strip when Blog Look is active
                         if let site = state.activeSite, isBlogLookActive {
                             liveBlogByline(site: site)
                         }
 
-                        // Calm Blogger's + Insert Block Ribbon (1-click Summaries, Highlight Blobs, Stats, FAQ, Pros & Cons, Media)
-                        editorialInsertRibbon
-
-                        Rectangle()
-                            .fill(canvasHairline.opacity(0.75))
-                            .frame(height: 1)
-                            .padding(.vertical, 2)
+                        if draft.featuredImageLocalPath != nil || draft.remoteFeaturedImageURL != nil { coverImageView }
+                        if !state.isFocusMode { canvasHairline.frame(height:1).padding(.vertical,5) }
 
                         // True Visual WYSIWYG Editorial Canvas (with Live Blog Theme Mirroring + Rich Blocks)
                         RichEditorWebView(
@@ -189,6 +138,7 @@ struct EditorStudioView: View {
                             revision: state.triggerEditorRevision,
                             html: binding.htmlBody,
                             theme: state.studioTheme,
+                            writing: state.writing,
                             blogTheme: activeMirroredBlogTheme,
                             enableInlineAICopilot: StudioExtensionRegistry.shared.has(.inlineAICopilot),
                             measuredHeight: $editorHeight,
@@ -207,11 +157,11 @@ struct EditorStudioView: View {
                         .frame(height: editorHeight)
 
                         // Live Editable Inshorts 60-Word End-of-Article Summary (Core + Pro, Default ON)
-                        endOfArticleSummaryPanel
+                        if showSummary || draft.hasEndSummaryContent { endOfArticleSummaryPanel }
                     }
                     .frame(maxWidth: canvasMaxWidth, alignment: .leading)
-                    .padding(.horizontal, 48)
-                    .padding(.top, 30)
+                    .padding(.horizontal, state.isFocusMode ? 58 : 38)
+                    .padding(.top, state.isFocusMode ? 74 : 46)
                     .padding(.bottom, 96)
                     .frame(maxWidth: .infinity)
                 }
@@ -231,6 +181,9 @@ struct EditorStudioView: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: aiRewritePanel)
         .onChange(of: draftId) { _, _ in
             showURLInlineBar = false
+            showSummary = false
+            pendingBlockInsert = nil
+            pendingAIAction = nil
             urlInput = draft.sourceURL
             angleInput = ""
             pastedNotesInput = ""
@@ -367,321 +320,65 @@ struct EditorStudioView: View {
 
     // MARK: - Studio Top Bar
 
-    private var studioTopBar: some View {
-        HStack(spacing: 12) {
-            Button {
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-                    state.isFocusMode.toggle()
+    private var storyActions: some View {
+        HStack(spacing:12) {
+            if state.activeSite != nil { categoryMenu }
+            else { Text(draft.status.shortLabel.uppercased()).font(.system(size:11,weight:.bold)).tracking(1.3).foregroundStyle(canvasAccent) }
+            Text("\(draft.wordCount) words · \(draft.readingMinutes) min").font(.system(size:12))
+            Spacer(minLength:4)
+            Menu {
+                ForEach(["summary","callout","takeaways","stat","proscons","faq","quote","table","tip","warning","cta","hr","image"],id:\.self) { key in
+                    Button(blockNames[key] ?? key) { pendingBlockInsert = EditorBlockInsertAction(blockType:key) }
                 }
-            } label: {
-                Image(systemName: state.isFocusMode ? "sidebar.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.inkSecondary)
-                    .frame(width: 28, height: 28)
-                    .background(hoveredTopControl == "focus" ? palette.elevatedBg : palette.elevatedBg.opacity(0.65))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .onHover { hoveredTopControl = $0 ? "focus" : nil }
-            .help(state.isFocusMode ? "Exit Focus Mode (⌘\\)" : "Focus Mode (⌘\\)")
-
-            // Status Dot & Site Pill
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 7, height: 7)
-                Text(draft.status.shortLabel)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.inkSecondary)
-                if let urlStr = draft.publishedURL, let url = URL(string: urlStr) {
-                    Link(destination: url) {
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.accent)
-                    }
-                    .help("Open live post in browser")
-                }
-            }
-
-            Spacer()
-
-            // Quick Theme Swatches (Paper / Studio / Midnight) + Live Blog Theme Mirror Toggle
-            HStack(spacing: 6) {
-                HStack(spacing: 4) {
-                    ForEach(StudioTheme.allCases) { t in
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                if state.mirrorBlogThemeInEditor {
-                                    state.mirrorBlogThemeInEditor = false
-                                }
-                                state.setTheme(t)
-                            }
-                        } label: {
-                            Circle()
-                                .fill(t.palette.canvasBg)
-                                .frame(width: 15, height: 15)
-                                .overlay(
-                                    Circle()
-                                        .stroke(!state.mirrorBlogThemeInEditor && state.studioTheme == t ? palette.accent : palette.hairline, lineWidth: !state.mirrorBlogThemeInEditor && state.studioTheme == t ? 2 : 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .help("\(t.rawValue) theme — \(t.tagline)")
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(palette.elevatedBg.opacity(0.65))
-                .clipShape(Capsule())
-
-                if let site = state.activeSite,
-                   (StudioExtensionRegistry.shared.has(.liveBlogThemeMirror) || state.showProFeaturePreviews) {
-                    let hasBlogLook = StudioExtensionRegistry.shared.has(.liveBlogThemeMirror)
-                    HStack(spacing: 4) {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                state.toggleMirrorBlogTheme()
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                if state.isSyncingBlogTheme {
-                                    ProgressView().controlSize(.mini)
-                                } else {
-                                    Image(systemName: isBlogLookActive ? "paintbrush.pointed.fill" : "paintbrush.pointed")
-                                        .font(.system(size: 11))
-                                }
-                                Text("Blog Look")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                if !hasBlogLook {
-                                    Text("PRO")
-                                        .font(.system(size: 8.5, weight: .heavy))
-                                        .foregroundStyle(palette.accent)
-                                        .padding(.horizontal, 4.5)
-                                        .padding(.vertical, 1)
-                                        .background(palette.accentSoft)
-                                        .clipShape(Capsule())
-                                }
-                            }
-                            .foregroundStyle(isBlogLookActive ? Color.white : palette.inkSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(isBlogLookActive ? palette.accentFill : (hoveredTopControl == "bloglook" ? palette.elevatedBg : palette.elevatedBg.opacity(0.65)))
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { hoveredTopControl = $0 ? "bloglook" : nil }
-                        .help(!hasBlogLook
-                              ? "QuillPress Pro: Mirror \(site.name)'s live WordPress fonts, colors & masthead while editing"
-                              : (isBlogLookActive
-                                 ? "Mirroring \(site.name)'s live WordPress fonts & colors while editing. Click to return to Studio theme."
-                                 : "Mirror \(site.name)'s live WordPress blog theme right inside the editor"))
-
-                        if isBlogLookActive {
-                            Button {
-                                Task { await state.syncActiveBlogTheme(silent: false) }
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(palette.inkSecondary)
-                                    .frame(width: 24, height: 24)
-                                    .background(palette.elevatedBg.opacity(0.75))
-                                    .clipShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(state.isSyncingBlogTheme)
-                            .help("Re-fetch live fonts and colors from \(site.name)")
-                        }
-                    }
-                }
-            }
-
-            // End-of-Article 60-Word Inshorts Summary Toggle Pill (Core + Pro, Default ON)
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    state.toggleEndSummary(for: draftId)
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(draft.includeEndSummary ? (draft.hasEndSummaryContent ? palette.sage : palette.amber) : palette.inkMuted.opacity(0.45))
-                        .frame(width: 6.5, height: 6.5)
-                    Text("60w Summary")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(draft.includeEndSummary ? palette.inkPrimary : palette.inkMuted)
-                    Text(draft.includeEndSummary ? "ON" : "OFF")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(draft.includeEndSummary ? palette.sage : palette.inkMuted)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1.5)
-                        .background(draft.includeEndSummary ? palette.sage.opacity(0.14) : palette.hairline.opacity(0.6))
-                        .clipShape(Capsule())
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(hoveredTopControl == "endsummary" ? palette.elevatedBg : palette.elevatedBg.opacity(0.65))
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule().stroke(
-                        draft.includeEndSummary ? palette.sage.opacity(0.32) : palette.hairline,
-                        lineWidth: 1
-                    )
-                )
-            }
-            .buttonStyle(.plain)
-            .onHover { hoveredTopControl = $0 ? "endsummary" : nil }
-            .help(draft.includeEndSummary
-                  ? "Inshorts 60-word end-of-article summary is ON (appended on publish). Click to omit."
-                  : "Inshorts 60-word end-of-article summary is OFF (omitted on publish). Click to include.")
-
-            // Command Palette trigger
-            Button {
-                state.showCommandPalette = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.accent)
-                    Text("⌘K")
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(palette.inkSecondary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(hoveredTopControl == "cmdk" ? palette.elevatedBg : palette.elevatedBg.opacity(0.65))
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .onHover { hoveredTopControl = $0 ? "cmdk" : nil }
-            .help("Open AI & Action Command Palette (⌘K)")
-
-            // AI Polish Popover Button (clean 28x28 rounded box, never flattened by macOS borderlessButton menu)
-            Button {
-                showAIPolishPopover.toggle()
-            } label: {
-                Image(systemName: "wand.and.stars")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.inkPrimary)
-                    .frame(width: 28, height: 28)
-                    .background(hoveredTopControl == "polish" || showAIPolishPopover ? palette.elevatedBg : palette.elevatedBg.opacity(0.65))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .onHover { hoveredTopControl = $0 ? "polish" : nil }
-            .help("AI Polish & Cleanup Tools")
-            .popover(isPresented: $showAIPolishPopover, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 3) {
-                    if StudioExtensionRegistry.shared.has(.urlArticleExtractor) {
-                        aiPolishPopoverRow("Draft / Redraft from Source URL…", icon: "link.badge.plus") {
-                            urlInput = draft.sourceURL
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                                showURLInlineBar = true
+                if state.activeSite != nil { Button("WordPress image…") { showMediaLibraryForInline = true } }
+                if state.paidTools {
+                    Button("Generate introduction summary") {
+                        let target = draftId
+                        Task {
+                            if let html = await state.generateAIShortSummaryHTML(for:target), state.selectedDraftId == target {
+                                pendingBlockInsert = EditorBlockInsertAction(blockType:"raw",customHTML:html,insertAtTop:true)
                             }
                         }
-                        Rectangle().fill(palette.hairline).frame(height: 1).padding(.vertical, 4)
-                    } else if state.showProFeaturePreviews {
-                        aiPolishPopoverRow("Draft from Source URL (Pro)…", icon: "link.badge.plus") {
-                            state.activeProUpgradeTopic = .urlExtractor
-                        }
-                        aiPolishPopoverRow("Inline Passage AI Copilot (Pro)…", icon: "text.bubble") {
-                            state.activeProUpgradeTopic = .inlineCopilot
-                        }
-                        Rectangle().fill(palette.hairline).frame(height: 1).padding(.vertical, 4)
-                    }
-                    aiPolishPopoverRow("Humanize & Remove AI Clichés", icon: "sparkles") {
-                        Task { await state.runWholeDraftAIAssist(instruction: "Rewrite to sound 100% natural, crisp, and human-written. Remove any AI filler words, stiff transitions, or em-dashes while preserving every fact.") }
-                    }
-                    aiPolishPopoverRow("Sharpen Headline & Subtitle", icon: "textformat.size") {
-                        Task { await state.runWholeDraftAIAssist(instruction: "Craft a stronger, sharper broadsheet headline (55-80 chars) and crisp 1-2 sentence subtitle while keeping the body intact.") }
-                    }
-                    aiPolishPopoverRow("Generate SEO Metadata & Highlights", icon: "magnifyingglass") {
-                        Task { await state.runWholeDraftAIAssist(instruction: "Generate an optimized 140-155 char meta description, 3 sharp factual key takeaways, and a 1-sentence spotlight stat without changing the article body.") }
-                    }
-                    aiPolishPopoverRow("Generate 60-Word Inshorts Summary", icon: "text.badge.checkmark") {
-                        Task { await state.generateInshortsSummary(for: draftId) }
-                    }
-                    Rectangle().fill(palette.hairline).frame(height: 1).padding(.vertical, 4)
-                    aiPolishPopoverRow("Strip All Em-Dashes Instantly", icon: "scissors") {
-                        state.stripAllLongDashes(in: draftId)
                     }
                 }
-                .padding(8)
-                .frame(width: 268)
-                .background(palette.cardBg)
-                .preferredColorScheme(state.studioTheme.colorScheme)
-            }
-
-            // Primary Publish Pre-Flight CTA
-            Button {
-                state.showPublishSheet = true
-            } label: {
-                HStack(spacing: 6) {
-                    Text(draft.remoteWPId == nil ? "Publish…" : "Update…")
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 10.5))
+            } label: { Label("Insert",systemImage:"plus") }
+            Menu {
+                Button("Choose image…") { pickCoverImage() }
+                if state.activeSite != nil { Button("Media library…") { showMediaLibraryForCover = true } }
+                if state.paidTools {
+                    if !draft.sourceURL.isEmpty { Button("Get source image") { Task { await state.fetchSourceImageCoverForDraft(id:draftId) } } }
+                    Button("Generate cover") { Task { await state.generateAICoverForDraft(id:draftId) } }
                 }
-            }
-            .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: true))
-            .keyboardShortcut("p", modifiers: [.command, .shift])
-        }
-        .padding(.leading, state.isFocusMode ? 84 : 18)
-        .padding(.trailing, 18)
-        .frame(height: 52)
-        .background(palette.canvasBg)
+                if draft.featuredImageLocalPath != nil || draft.remoteFeaturedImageURL != nil {
+                    Button("Remove cover",role:.destructive) {
+                        state.mutateDraft(id:draftId) { $0.featuredImageLocalPath = nil; $0.remoteFeaturedImageURL = nil; $0.featuredMediaId = nil; $0.featuredImageOrigin = nil }
+                    }
+                }
+            } label: { Label("Cover",systemImage:"photo") }
+            Menu {
+                Button("Draft from brief…") { state.showBriefGeneratorSheet = true }
+                if state.paidTools { Button("Draft from URL…") { urlInput = draft.sourceURL; showURLInlineBar = true } }
+                Divider()
+                Button("Edit end summary") { showSummary = true; state.showPublishSheet = true }
+                Toggle("Include end summary",isOn:binding.includeEndSummary)
+                Button("Preview punctuation changes") { state.stripAllLongDashes(in:draftId) }
+                Button("History and export") { state.deskPanel = .library }
+                Button("Duplicate") { state.duplicateDraft(draft) }
+                Button("Move to local Trash",role:.destructive) { state.deleteDraft(draft) }
+            } label: { Image(systemName:"ellipsis.circle") }.accessibilityLabel("Story options")
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal:false,vertical:true)
+        .foregroundStyle(canvasInkSecondary).font(.system(size:12.5,weight:.medium)).lineLimit(1)
     }
 
-    private func aiPolishPopoverRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button {
-            showAIPolishPopover = false
-            action()
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: icon)
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.accent)
-                    .frame(width: 18)
-                Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.inkPrimary)
-                Spacer()
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+    private var blockNames: [String:String] {
+        ["summary":"Summary","callout":"Highlight","takeaways":"Key takeaways","stat":"Statistic","proscons":"Pros and cons","faq":"FAQ","quote":"Pull quote","table":"Table","tip":"Tip","warning":"Warning","cta":"Button","hr":"Divider","image":"Image…"]
     }
 
     // MARK: - Calm New Story Starter & Inline URL Drafter
 
     private var starterBar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !showURLInlineBar {
-                HStack(spacing: 10) {
-                    Text("Start with:")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.inkMuted)
-
-                    if StudioExtensionRegistry.shared.has(.urlArticleExtractor) {
-                        starterChip("Draft from Source URL", icon: "link.badge.plus", highlight: true) {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                                showURLInlineBar = true
-                            }
-                        }
-                    }
-
-                    starterChip("Write from Brief", icon: "sparkles", highlight: !StudioExtensionRegistry.shared.has(.urlArticleExtractor)) {
-                        state.showBriefGeneratorSheet = true
-                    }
-
-                    if StudioExtensionRegistry.shared.has(.newsWireDiscovery) {
-                        starterChip("Browse News Wire", icon: "antenna.radiowaves.left.and.right") {
-                            state.selectedSection = .wire
-                        }
-                    }
-                    Spacer()
-                }
-                .padding(.vertical, 4)
-            } else {
+        Group {
+            if showURLInlineBar {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Label("Draft Original Story from a Source URL", systemImage: "sparkles")
@@ -793,7 +490,7 @@ struct EditorStudioView: View {
                                 showURLInlineBar = false
                                 Task { await state.draftFromURLIntoCurrentStory(sourceURL: u, angle: a, pastedNotes: p, publishNow: true) }
                             } label: {
-                                Label("Urgent Publish", systemImage: "bolt.fill")
+                                Label("Draft & Review", systemImage: "bolt.fill")
                             }
                             .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
                             .disabled(state.isBusy || (urlInput.trimmingCharacters(in: .whitespaces).isEmpty && pastedNotesInput.trimmingCharacters(in: .whitespaces).isEmpty))
@@ -816,25 +513,6 @@ struct EditorStudioView: View {
                 .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(palette.hairline, lineWidth: 1))
             }
         }
-    }
-
-    private func starterChip(_ title: String, icon: String, highlight: Bool = false, action: @escaping () -> Void) -> some View {
-        let hovered = hoveredStarterChip == title
-        return Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(highlight ? palette.accent : palette.inkSecondary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(
-                    highlight
-                        ? palette.accent.opacity(hovered ? 0.18 : 0.11)
-                        : palette.elevatedBg.opacity(hovered ? 1.0 : 0.72)
-                )
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .onHover { hoveredStarterChip = $0 ? title : nil }
     }
 
     private var normalizedAttributionURL: URL? {
@@ -1119,151 +797,6 @@ struct EditorStudioView: View {
         .padding(.top, 2)
     }
 
-    private var editorialInsertRibbon: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                Text("INSERT")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .tracking(0.7)
-                    .foregroundStyle(canvasInkMuted)
-                    .padding(.trailing, 2)
-
-                // 1-Click AI Short Summary (TL;DR) — Pro capability with tasteful Core nudge
-                if StudioExtensionRegistry.shared.has(.aiEditorialAutomations) || state.showProFeaturePreviews {
-                    let hasAIAuto = StudioExtensionRegistry.shared.has(.aiEditorialAutomations)
-                    Button {
-                        if !hasAIAuto {
-                            state.activeProUpgradeTopic = .aiAutomations
-                            return
-                        }
-                        guard !isGeneratingSummary else { return }
-                        isGeneratingSummary = true
-                        Task {
-                            if let html = await state.generateAIShortSummaryHTML(for: draftId) {
-                                pendingBlockInsert = EditorBlockInsertAction(blockType: "raw", customHTML: html, insertAtTop: true)
-                            }
-                            isGeneratingSummary = false
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if isGeneratingSummary {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                            }
-                            Text("AI Summary")
-                                .font(.system(size: 11.5, weight: .semibold))
-                            if !hasAIAuto {
-                                Text("PRO")
-                                    .font(.system(size: 8.5, weight: .heavy))
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(canvasAccent.opacity(0.16))
-                                    .clipShape(Capsule())
-                            }
-                        }
-                        .foregroundStyle(canvasAccent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(canvasAccent.opacity(0.11))
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isGeneratingSummary || state.isBusy)
-                    .help(hasAIAuto
-                          ? "Generate a crisp TL;DR Short Summary box at the top of your article with AI"
-                          : "QuillPress Pro: Generate a 1-click AI Short Summary (TL;DR) box at the top of any story")
-                }
-
-                insertRibbonButton("Summary", icon: "text.alignleft", block: "summary")
-                insertRibbonButton("Highlight", icon: "bolt.square", block: "callout")
-                insertRibbonButton("Takeaways", icon: "checklist", block: "takeaways")
-                insertRibbonButton("Stat", icon: "number.square", block: "stat")
-                insertRibbonButton("Pros & Cons", icon: "arrow.left.arrow.right.square", block: "proscons")
-                insertRibbonButton("FAQ", icon: "questionmark.bubble", block: "faq")
-                insertRibbonButton("Quote", icon: "text.quote", block: "quote")
-                insertRibbonButton("Table", icon: "tablecells", block: "table")
-                insertRibbonButton("Image", icon: "photo", block: "image")
-
-                if state.activeSite != nil {
-                    Button {
-                        showMediaLibraryForInline = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "photo.on.rectangle")
-                                .font(.system(size: 10.5))
-                            Text("Blog Photo")
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .foregroundStyle(canvasInkSecondary)
-                        .padding(.horizontal, 8.5)
-                        .padding(.vertical, 5)
-                        .background(canvasSurfaceColor)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(canvasHairline, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Insert an existing photo from your WordPress Media Library")
-                }
-
-                Menu {
-                    Button("Pro Tip Box") {
-                        pendingBlockInsert = EditorBlockInsertAction(blockType: "tip")
-                    }
-                    Button("Warning / Watch Out Box") {
-                        pendingBlockInsert = EditorBlockInsertAction(blockType: "warning")
-                    }
-                    Button("Call-to-Action Button") {
-                        pendingBlockInsert = EditorBlockInsertAction(blockType: "cta")
-                    }
-                    Divider()
-                    Button("Section Divider") {
-                        pendingBlockInsert = EditorBlockInsertAction(blockType: "hr")
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text("More")
-                            .font(.system(size: 11.5, weight: .medium))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                    }
-                    .foregroundStyle(canvasInkSecondary)
-                    .padding(.horizontal, 8.5)
-                    .padding(.vertical, 5)
-                    .background(canvasSurfaceColor)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(canvasHairline, lineWidth: 1))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-            }
-            .padding(.vertical, 2)
-        }
-    }
-
-    private func insertRibbonButton(_ title: String, icon: String, block: String) -> some View {
-        Button {
-            pendingBlockInsert = EditorBlockInsertAction(blockType: block)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5))
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .foregroundStyle(canvasInkSecondary)
-            .padding(.horizontal, 8.5)
-            .padding(.vertical, 5)
-            .background(canvasSurfaceColor)
-            .clipShape(Capsule())
-            .overlay(Capsule().stroke(canvasHairline, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Inline Cover Image (3-Tier Smart Waterfall + Manual Controls)
-
     private var coverImageView: some View {
         Group {
             if let local = draft.featuredImageLocalPath, let img = NSImage(contentsOfFile: local) {
@@ -1304,32 +837,6 @@ struct EditorStudioView: View {
                     }
                 }
                 .onHover { coverHover = $0 }
-            } else {
-                HStack(spacing: 7) {
-                    coverActionPill("Add Cover", icon: "photo.badge.plus") {
-                        pickCoverImage()
-                    }
-                    if state.activeSite != nil {
-                        coverActionPill("Blog Library", icon: "photo.on.rectangle") {
-                            showMediaLibraryForCover = true
-                        }
-                    }
-                    if !draft.sourceURL.trimmingCharacters(in: .whitespaces).isEmpty && StudioExtensionRegistry.shared.has(.urlArticleExtractor) {
-                        coverActionPill("Source Image", icon: "link") {
-                            Task { await state.fetchSourceImageCoverForDraft(id: draftId) }
-                        }
-                    }
-                    if StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) || state.showProFeaturePreviews {
-                        coverActionPill(
-                            StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) ? "AI Cover" : "AI Cover · PRO",
-                            icon: "sparkles",
-                            accent: true
-                        ) {
-                            Task { await state.generateAICoverForDraft(id: draftId) }
-                        }
-                    }
-                    Spacer()
-                }
             }
         }
     }
@@ -1353,25 +860,6 @@ struct EditorStudioView: View {
             .padding(11)
             .allowsHitTesting(false)
         }
-    }
-
-    private func coverActionPill(_ title: String, icon: String, accent: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11.5))
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .foregroundStyle(accent ? canvasAccent : canvasInkSecondary)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(accent ? canvasAccent.opacity(0.11) : canvasSurfaceColor)
-            .clipShape(Capsule())
-            .overlay(Capsule().stroke(accent ? canvasAccent.opacity(0.22) : canvasHairline, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .disabled(state.isBusy)
     }
 
     private var coverHoverControls: some View {

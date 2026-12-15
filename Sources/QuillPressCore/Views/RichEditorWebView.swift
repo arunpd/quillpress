@@ -33,6 +33,7 @@ struct RichEditorWebView: NSViewRepresentable {
     let revision: Int
     @Binding var html: String
     let theme: StudioTheme
+    let writing: WritingStyle
     let blogTheme: BlogThemeProfile?
     let enableInlineAICopilot: Bool
     @Binding var measuredHeight: CGFloat
@@ -48,6 +49,7 @@ struct RichEditorWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         let controller = WKUserContentController()
+        controller.add(context.coordinator, name: "caretPosition")
         controller.add(context.coordinator, name: "editorChanged")
         controller.add(context.coordinator, name: "heightChanged")
         controller.add(context.coordinator, name: "pickImage")
@@ -75,7 +77,8 @@ struct RichEditorWebView: NSViewRepresentable {
         context.coordinator.parent = self
 
         // Switch studio theme OR live mirrored blog theme smoothly in-place without losing cursor/selection
-        if context.coordinator.loadedTheme != theme || context.coordinator.loadedBlogTheme != blogTheme {
+        if context.coordinator.loadedStyle != writing || context.coordinator.loadedTheme != theme || context.coordinator.loadedBlogTheme != blogTheme {
+            context.coordinator.loadedStyle = writing
             context.coordinator.loadedTheme = theme
             context.coordinator.loadedBlogTheme = blogTheme
             let js = buildThemeUpdateJS(theme: theme, blogTheme: blogTheme)
@@ -130,9 +133,9 @@ struct RichEditorWebView: NSViewRepresentable {
         let surfaceHex = blogTheme?.surfaceHex ?? p.surfaceHex
         let isDark = blogTheme?.isDark ?? theme.isDark
         let headingFont = blogTheme?.headingFont ?? "\"New York\", Georgia, \"Times New Roman\", serif"
-        let bodyFont = blogTheme?.bodyFont ?? "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Inter\", sans-serif"
-        let bodySize = blogTheme?.bodyFontSizePx ?? 17
-        let lineHeight = blogTheme?.lineHeight ?? 1.78
+        let bodyFont = blogTheme?.bodyFont ?? writing.cssFont
+        let bodySize = blogTheme?.bodyFontSizePx ?? Int(writing.size)
+        let lineHeight = blogTheme?.lineHeight ?? writing.leading
         let fontLinksJSON: String = {
             let links = blogTheme?.googleFontLinks ?? []
             if let data = try? JSONSerialization.data(withJSONObject: links),
@@ -143,6 +146,7 @@ struct RichEditorWebView: NSViewRepresentable {
         }()
 
         return """
+        document.documentElement.style.setProperty('--gap','\(writing.spacing)px');
         if (window.qpApplyTheme) {
             window.qpApplyTheme({
                 canvas: \(jsString(canvasHex)),
@@ -164,6 +168,7 @@ struct RichEditorWebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "caretPosition")
         nsView.navigationDelegate = nil
         nsView.uiDelegate = nil
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "editorChanged")
@@ -187,6 +192,7 @@ struct RichEditorWebView: NSViewRepresentable {
         weak var webView: WKWebView?
         var loadedDraftId: UUID?
         var loadedRevision: Int = -1
+        var loadedStyle: WritingStyle?
         var loadedTheme: StudioTheme = .paper
         var loadedBlogTheme: BlogThemeProfile? = nil
         var lastAIActionToken: UUID?
@@ -199,6 +205,7 @@ struct RichEditorWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoaded = true
+            webView.evaluateJavaScript(parent.buildThemeUpdateJS(theme:parent.theme,blogTheme:parent.blogTheme),completionHandler:nil)
             let content = parent.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "<p></p>" : parent.html
             let js = "window.qpSetHTML && window.qpSetHTML(\(parent.jsString(content)), \(parent.jsString(parent.draftId.uuidString)));"
             webView.evaluateJavaScript(js, completionHandler: nil)
@@ -218,7 +225,7 @@ struct RichEditorWebView: NSViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            if let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
+            if navigationAction.navigationType == .linkActivated, let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
                 NSWorkspace.shared.open(url)
             }
             decisionHandler(.cancel)
@@ -244,6 +251,7 @@ struct RichEditorWebView: NSViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame else { return }
             switch message.name {
             case "editorChanged":
                 let payloadHTML: String
@@ -262,15 +270,19 @@ struct RichEditorWebView: NSViewRepresentable {
                 } else {
                     return
                 }
-                DispatchQueue.main.async {
-                    // Only bind directly to parent.html if we are still on the same draft;
-                    // always route to UUID-safe onContentChanged so late debounces never corrupt another draft.
-                    if self.parent.draftId == payloadDraftId && self.parent.html != payloadHTML {
-                        self.parent.html = payloadHTML
-                    }
-                    self.parent.onContentChanged(payloadDraftId, payloadHTML)
-                }
+                parent.onContentChanged(payloadDraftId, payloadHTML)
 
+            case "caretPosition":
+                guard parent.writing.typewriter, let y = message.body as? Double, let webView else { return }
+                var ancestor = webView.superview
+                while let v = ancestor, !(v is NSScrollView) { ancestor = v.superview }
+                guard let scroll = ancestor as? NSScrollView, let doc = scroll.documentView else { return }
+                let point = webView.convert(NSPoint(x:0,y:y),to:doc)
+                let target = min(max(0,doc.bounds.height - scroll.contentView.bounds.height), max(0,point.y - scroll.contentView.bounds.height * 0.46))
+                if abs(target - scroll.contentView.bounds.minY) > 12 {
+                    scroll.contentView.scroll(to:NSPoint(x:0,y:target))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
             case "heightChanged":
                 guard let h = message.body as? Double else { return }
                 let clamped = max(460, CGFloat(h) + 80)
@@ -363,12 +375,14 @@ struct RichEditorWebView: NSViewRepresentable {
         let fontLinksHTML = (blogTheme?.googleFontLinks ?? []).map { href in
             "<link data-qp-blog-font rel=\"stylesheet\" href=\"\(EditorialHTMLConverter.escapeHTML(href))\">"
         }.joined(separator: "\n")
+        let nonce = UUID().uuidString
         let aiToolbarHTML = enableInlineAICopilot ? "<div class=\"sep\"></div><button id=\"aiMenuBtn\" class=\"ai-btn\" type=\"button\">✦ AI Rewrite ▾</button>" : ""
         return """
         <!doctype html>
         <html class="\(darkClass)">
         <head>
         <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-\(nonce)'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data: https:; base-uri 'none'; form-action 'none'">
         \(fontLinksHTML)
         <style>
           :root {
@@ -405,12 +419,12 @@ struct RichEditorWebView: NSViewRepresentable {
             font-size: var(--body-size);
             line-height: var(--body-lh);
             color: var(--ink);
-            padding: 4px 2px 180px 2px;
+            padding: 4px 2px 48px 2px;
             caret-color: var(--accent);
             position: relative;
           }
           #editor.is-empty:before {
-            content: "Write your story, drop an image, or type / for editorial blocks…";
+            content: "Start writing, or type / to insert a block…";
             color: var(--muted);
             pointer-events: none;
             font-style: italic;
@@ -419,7 +433,7 @@ struct RichEditorWebView: NSViewRepresentable {
             left: 2px;
           }
           #editor p {
-            margin: 0 0 18px 0;
+            margin: 0 0 var(--gap,16px) 0;
           }
           #editor h2 {
             font-family: var(--font-heading);
@@ -964,7 +978,7 @@ struct RichEditorWebView: NSViewRepresentable {
             <div class="slash-item" data-block="hr"><span class="slash-badge">—</span>Section Divider</div>
           </div>
 
-          <script>
+          <script nonce="\(nonce)">
             const editor = document.getElementById('editor');
             const toolbar = document.getElementById('selectionToolbar');
             const linkPopover = document.getElementById('linkPopover');
@@ -982,7 +996,7 @@ struct RichEditorWebView: NSViewRepresentable {
             let linkPopoverOpen = false;
             let slashOpen = false;
             let slashIndex = 0;
-            let notifyTimer = null;
+
 
             function syncEmptyClass() {
               const hasMedia = !!editor.querySelector('img, table, hr, figure');
@@ -991,7 +1005,7 @@ struct RichEditorWebView: NSViewRepresentable {
             }
 
             function postHeight() {
-              const h = Math.max(editor.scrollHeight, document.documentElement.scrollHeight);
+              const h = Math.ceil(editor.getBoundingClientRect().height);
               window.webkit?.messageHandlers?.heightChanged?.postMessage(h);
             }
 
@@ -1003,16 +1017,10 @@ struct RichEditorWebView: NSViewRepresentable {
 
             function emitHTML() {
               syncEmptyClass();
-              const draftAtSchedule = activeDraftId;
-              clearTimeout(notifyTimer);
-              notifyTimer = setTimeout(() => {
-                if (draftAtSchedule !== activeDraftId) return;
-                window.webkit?.messageHandlers?.editorChanged?.postMessage({
-                  draftId: draftAtSchedule,
-                  html: getCleanEditorHTML()
-                });
-                postHeight();
-              }, 110);
+              window.webkit?.messageHandlers?.editorChanged?.postMessage({
+                draftId: activeDraftId, html: getCleanEditorHTML()
+              });
+              postHeight();
             }
 
             const BLOCK_SELECTOR = '.qp-callout, .qp-summary-box, .qp-takeaways-box, .qp-stat-box, .qp-pros-cons, .qp-faq-box, .qp-cta-wrap';
@@ -1071,7 +1079,19 @@ struct RichEditorWebView: NSViewRepresentable {
             function sanitizeIncomingHTML(raw) {
               const tpl = document.createElement('template');
               tpl.innerHTML = raw || '<p></p>';
-              tpl.content.querySelectorAll('script, iframe, object, embed').forEach(el => el.remove());
+              const allowed = new Set('P DIV SPAN BR H1 H2 H3 H4 H5 H6 B STRONG I EM U S DEL A IMG FIGURE FIGCAPTION BLOCKQUOTE CITE UL OL LI DL DT DD PRE CODE HR MARK SUP SUB TABLE THEAD TBODY TFOOT TR TH TD SMALL SECTION ASIDE DETAILS SUMMARY'.split(' '));
+              tpl.content.querySelectorAll('script,iframe,object,embed,template,svg,math,style,form,link,meta,base').forEach(el => el.remove());
+              tpl.content.querySelectorAll('*').forEach(el => {
+                if (!allowed.has(el.tagName)) { el.replaceWith(...el.childNodes); return; }
+                for (const attr of Array.from(el.attributes)) {
+                  let k = attr.name, v = attr.value.trim();
+                  if (['class','title','alt','width','height','colspan','rowspan','start','data-placeholder','data-qp-block'].includes(k)) continue;
+                  if (k === 'href' && /^(https?:|mailto:|#|[/])/i.test(v)) continue;
+                  if (k === 'src' && /^(https:|data:image[/](png|jpe?g|gif|webp);base64,)/i.test(v)) continue;
+                  if (k === 'style' && !/url|expression|@import/i.test(v)) continue;
+                  el.removeAttribute(k);
+                }
+              });
               return tpl.innerHTML || '<p></p>';
             }
 
@@ -1109,7 +1129,7 @@ struct RichEditorWebView: NSViewRepresentable {
 
             window.qpSetHTML = function(newHTML, nextDraftId) {
               if (nextDraftId) activeDraftId = nextDraftId;
-              clearTimeout(notifyTimer);
+
               activeAIReqId = null;
               closeLinkPopover();
               closeSlashMenu();
@@ -1570,6 +1590,11 @@ struct RichEditorWebView: NSViewRepresentable {
             });
 
             editor.addEventListener('input', () => {
+              const cursor = window.getSelection();
+              if (cursor?.rangeCount && cursor.isCollapsed) {
+                const rect = cursor.getRangeAt(0).getBoundingClientRect();
+                if (rect.height) window.webkit?.messageHandlers?.caretPosition?.postMessage(rect.top);
+              }
               const sel = window.getSelection();
               if (sel && sel.isCollapsed && sel.anchorNode && sel.anchorNode.nodeType === 3) {
                 const lineText = (sel.anchorNode.textContent || '').trim();
@@ -1605,6 +1630,8 @@ struct RichEditorWebView: NSViewRepresentable {
 
             // Clean paste (handle pasted images cleanly)
             editor.addEventListener('paste', (e) => {
+              const html = e.clipboardData?.getData('text/html');
+              if (html) { e.preventDefault(); document.execCommand('insertHTML', false, sanitizeIncomingHTML(html)); emitHTML(); return; }
               const items = e.clipboardData?.items;
               if (items) {
                 for (const item of items) {

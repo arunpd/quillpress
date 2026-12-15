@@ -18,6 +18,7 @@ struct PublishSheetView: View {
         case slug, meta, endSummary, takeaways, spotlight
     }
 
+    @State private var coverApproved = false
     @State private var mode: PublishMode = .publishNow
     @State private var scheduledDate = Date().addingTimeInterval(3600)
     @State private var showEditorialExtras = false
@@ -39,68 +40,129 @@ struct PublishSheetView: View {
         return "\(base)/\(slug)/"
     }
 
+    enum Panel: String, CaseIterable {
+        case details = "Details", appearance = "Appearance", optimization = "Optimization", send = "Publish"
+        var icon: String {
+            switch self {
+            case .details: return "doc.text"
+            case .appearance: return "photo"
+            case .optimization: return "checklist"
+            case .send: return "paperplane"
+            }
+        }
+    }
+    @State private var panel: Panel = .send
+    @State private var privateOnly = false
+    @State private var confirmedSite: UUID?
+    @State private var confirm = false
+    @State private var tags: [WordPressService.Term] = []
+    @State private var authors: [WordPressService.Term] = []
+    @State private var tagQuery = ""
+    @State private var formNotice = ""
+    @State private var selectedDestination: UUID?
+    var author: String {
+        if let id = draft.authorID { return authors.first { $0.id == id }?.name ?? "Author #\(id)" }
+        guard let site = state.activeSite else { return "No site connected" }
+        return site.authorDisplayName.isEmpty ? site.username : site.authorDisplayName
+    }
+    var target: String {
+        switch mode {
+        case .publishNow: return privateOnly ? "private" : "publish"
+        case .pending: return "pending"
+        case .schedule: return "future"
+        case .wpDraft: return "draft"
+        }
+    }
     var body: some View {
-        VStack(spacing: 0) {
-            // Header
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Ready to Publish")
-                        .font(.system(size: 19, weight: .bold, design: .serif))
-                        .foregroundStyle(palette.inkPrimary)
-                    if let site = state.activeSite {
-                        Text("Publishing to \(site.name) as \(site.authorDisplayName.isEmpty ? site.username : site.authorDisplayName)")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.inkSecondary)
-                    } else {
-                        Text("No WordPress blog connected yet")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.amber)
-                    }
+        HStack(spacing:0) {
+            VStack(alignment:.leading,spacing:6) {
+                Text("Review story").font(.system(size:24,weight:.bold,design:.serif)).padding(.bottom,16)
+                ForEach(Panel.allCases,id:\.self) { tab in
+                    Button { panel = tab } label: {
+                        Label(tab.rawValue,systemImage:tab.icon).font(.system(size:14,weight:.medium))
+                            .frame(maxWidth:.infinity,alignment:.leading).padding(11).contentShape(Rectangle())
+                            .foregroundStyle(panel == tab ? palette.accent : palette.inkSecondary)
+                            .background(panel == tab ? palette.accentSoft : Color.clear,in:RoundedRectangle(cornerRadius:8))
+                    }.buttonStyle(.plain)
                 }
                 Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.inkSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(palette.elevatedBg)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
-            .background(palette.sidebarBg)
-
-            Rectangle().fill(palette.hairline).frame(height: 1)
-
-            // Two-Column Editorial Pre-Flight Layout
-            HStack(alignment: .top, spacing: 0) {
-                // LEFT: Readiness & Pro Live Previews (Google SERP + Social Cards)
+                Text("DESTINATION").font(.system(size:10.5,weight:.semibold)).tracking(1.4).foregroundStyle(palette.inkMuted)
+                Text(state.activeSite?.hostLabel ?? "Local draft").font(.headline).textSelection(.enabled)
+                Text(author).foregroundStyle(palette.inkSecondary)
+                if let id = draft.remoteWPId { Text("Update post #\(id)").foregroundStyle(palette.inkMuted) }
+            }.padding(22).frame(width:215).background(palette.sidebarBg)
+            Divider()
+            VStack(spacing:0) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        readinessCard
-                        if let proPreviews = StudioExtensionRegistry.shared.provider.makePublishPreviewCards(
-                            state: state,
-                            draftId: draftId,
-                            siteHost: siteHost,
-                            permalink: fullPermalink
-                        ) {
-                            proPreviews
-                        } else {
-                            corePublishSummaryCard
+                    VStack(alignment:.leading,spacing:20) {
+                        Text(panel.rawValue).font(.system(size:26,weight:.semibold,design:.serif))
+                        switch panel {
+                        case .details: details
+                        case .appearance: appearance
+                        case .optimization: optimization
+                        case .send: destination
                         }
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(28)
+                }.id(panel)
+                if let message = state.errorToast { Text(message).foregroundStyle(.red).padding(.horizontal) }
+                Divider()
+                HStack {
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Spacer()
+                    if panel != .send {
+                        Button("Review publishing options") { panel = .send }.buttonStyle(EditorialPillButtonStyle(palette:palette,isPrimary:true))
+                    } else if state.activeSite == nil {
+                        Button("Connect WordPress…") {
+                            dismiss()
+                            Task { @MainActor in try? await Task.sleep(for:.milliseconds(350)); state.showAddBlogSheet = true }
+                        }.buttonStyle(EditorialPillButtonStyle(palette:palette,isPrimary:true))
+                    } else {
+                        Button(state.isBusy ? "Sending…" : primaryCTALabel) { confirmedSite = state.activeSite?.id; confirm = true }
+                            .buttonStyle(EditorialPillButtonStyle(palette:palette,isPrimary:true))
+                            .disabled(state.isBusy || state.isSyncing || selectedDestination != state.activeSite?.id || (draft.remoteFeaturedImageURL != nil && draft.featuredMediaId == nil && !coverApproved) || draft.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     }
-                    .padding(20)
+                }.padding(20)
+            }.background(palette.canvasBg)
+        }.frame(width:880,height:620).foregroundStyle(palette.inkPrimary).tint(palette.accent)
+        .interactiveDismissDisabled(state.isBusy)
+        .alert(primaryCTALabel + "?",isPresented:$confirm) {
+            Button("Cancel",role:.cancel) {}
+            Button(primaryCTALabel) {
+                let destination = confirmedSite
+                let status = target
+                let date = mode == .schedule ? scheduledDate : nil
+                Task {
+                    guard let destination, state.activeSite?.id == destination, destination == selectedDestination else { state.errorToast = "Destination changed. Reopen review."; return }
+                    await state.publishDraft(id:draftId,targetWPStatus:status,scheduledDate:date)
                 }
-                .frame(maxWidth: .infinity)
-                .background(palette.canvasBg)
+            }
+        } message: {
+            Text("\(draft.title)\n\(siteHost) · \(author)\n\(draft.remoteWPId.map { "Update #\($0)" } ?? "Create a new post")\n\(mode == .schedule ? scheduledDate.formatted() + " " + TimeZone.current.identifier : primaryCTALabel)")
+        }
+        .preferredColorScheme(state.studioTheme.colorScheme)
+        .onAppear {
+            selectedDestination = state.activeSite?.id
+            switch draft.status {
+            case .scheduled: mode = .schedule; scheduledDate = draft.scheduledDate ?? scheduledDate
+            case .published: mode = .publishNow
+            case .privatePost: mode = .publishNow; privateOnly = true
+            case .pendingReview: mode = .pending
+            default: mode = .wpDraft
+            }
+            if state.plannedID == draftId, let date = state.plannedDate { scheduledDate = date; mode = .schedule }
+            state.plannedDate = nil; state.plannedID = nil
+        }
+        .onChange(of:state.selectedDraftId) { _, id in if id != draftId { dismiss() } }
+    }
 
-                Rectangle().fill(palette.hairline).frame(width: 1)
-
-                // RIGHT: Publishing Controls, Slug, Categories & Meta
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+    @ViewBuilder private var destination:some View {
+        Text(draft.title.isEmpty ? "Add a title before sending" : draft.title).font(.system(size:21,weight:.medium,design:.serif))
+        if let site = state.activeSite {
+            Label(site.normalizedBaseURL,systemImage:"globe").foregroundStyle(palette.accent)
+            Text("Author · " + author).foregroundStyle(palette.inkSecondary)
+        } else {
+            Text("Connect your WordPress site to publish. Your draft is saved on this Mac.").foregroundStyle(palette.inkSecondary)
+        }
                         // Bespoke Editorial Segmented Control
                         VStack(alignment: .leading, spacing: 8) {
                             sectionLabel("Publishing Action")
@@ -117,6 +179,26 @@ struct PublishSheetView: View {
                             }
                         }
 
+        if mode == .publishNow {
+            Picker("Visibility",selection:$privateOnly) {
+                Text("Public").tag(false)
+                Text("Private").tag(true)
+            }.pickerStyle(.segmented)
+        }
+        if mode == .schedule { Label(TimeZone.current.identifier + " · Public",systemImage:"clock") }
+        if [.published,.privatePost].contains(draft.status) && mode != .publishNow {
+            Text("Changing this post’s status can remove it from the live site.").foregroundStyle(palette.amber)
+        }
+        if let quality = draft.sourceQuality { Text("Source · " + quality) }
+        if draft.remoteFeaturedImageURL != nil && draft.featuredMediaId == nil {
+            Toggle("I have rights to publish this cover", isOn:$coverApproved)
+        }
+        if draft.siteId != nil && draft.siteId != state.activeSite?.id { Text("Select the story’s original site or copy to another blog.").foregroundStyle(.red) }
+        Divider()
+        Button { panel = .optimization } label: { Label("Review editorial suggestions · \(draft.readinessScore)/100",systemImage:"checklist") }.buttonStyle(.link)
+    }
+
+    @ViewBuilder private var details: some View {
                         // Permalink Slug
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -141,32 +223,85 @@ struct PublishSheetView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                         }
-
-                        // Meta Description
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                sectionLabel("SEO Meta Description")
-                                Spacer()
-                                Text("\(draft.metaDescription.count)/155")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(draft.metaDescription.count > 160 ? palette.accent : palette.inkMuted)
+                        // Categories (True intrinsic-width FlowLayout — zero bloated 2-line capsules)
+                        if !state.categories.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                sectionLabel("Categories")
+                                EditorialFlowLayout(spacing: 6, rowSpacing: 7) {
+                                    ForEach(state.categories) { cat in
+                                        let selected = draft.categoryIds.contains(cat.id)
+                                        Button {
+                                            state.mutateDraft(id: draftId, saveImmediately: true) { d in
+                                                if selected {
+                                                    d.categoryIds.removeAll { $0 == cat.id }
+                                                } else {
+                                                    d.categoryIds.append(cat.id)
+                                                }
+                                            }
+                                        } label: {
+                                            Text(cat.name)
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .lineLimit(1)
+                                                .fixedSize()
+                                                .foregroundStyle(selected ? Color.white : palette.inkPrimary)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 5)
+                                                .background(selected ? palette.accentFill : palette.cardBg)
+                                                .clipShape(Capsule())
+                                                .overlay(Capsule().stroke(selected ? Color.clear : palette.hairline, lineWidth: 1))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
                             }
-                            TextEditor(text: binding.metaDescription)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(palette.inkPrimary)
-                                .focused($focusedField, equals: .meta)
-                                .frame(height: 68)
-                                .scrollContentBackground(.hidden)
-                                .padding(8)
-                                .background(palette.cardBg)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                         }
 
+        if let site = state.activeSite {
+            Picker("Author",selection: Binding(get:{draft.authorID ?? 0},set:{ id in binding.authorID.wrappedValue = id == 0 ? nil : id })) {
+                if draft.remoteWPId == nil { Text("Signed-in author").tag(0) }
+                if let id = draft.authorID, !authors.contains(where:{$0.id == id}) { Text("Author #\(id)").tag(id) }
+                ForEach(authors) { Text($0.name).tag($0.id) }
+            }.task(id:site.id) {
+                do { authors = try await WordPressService.choices(site:site,password:state.currentWPPassword(for:site),authors:true) }
+                catch { if !Task.isCancelled { formNotice = "Could not load authors. Existing author retained." } }
+            }
+            sectionLabel("WordPress tags")
+            TextField("Find existing tags",text:$tagQuery)
+                .task(id:tagQuery) {
+                    do {
+                        try await Task.sleep(for:.milliseconds(300))
+                        let result = try await WordPressService.choices(site:site,password:state.currentWPPassword(for:site),authors:false,query:tagQuery)
+                        try Task.checkCancellation()
+                        tags = result
+                    } catch { if !Task.isCancelled { formNotice = "Tags unavailable. Existing tags retained." } }
+                }
+            EditorialFlowLayout(spacing:7,rowSpacing:7) {
+                ForEach(tags) { tag in
+                    let selected = draft.tagIDs?.contains(tag.id) == true
+                    Button {
+                        var ids = draft.tagIDs ?? []
+                        if selected { ids.removeAll { $0 == tag.id } } else { ids.append(tag.id) }
+                        binding.tagIDs.wrappedValue = ids
+                    } label: { Text((selected ? "✓ " : "") + tag.name).padding(6).background(selected ? palette.accentSoft : palette.elevatedBg,in:RoundedRectangle(cornerRadius:6)) }.buttonStyle(.plain)
+                }
+            }
+            Text(formNotice).foregroundStyle(palette.inkMuted)
+        }
+    }
+
+    @ViewBuilder private var appearance: some View {
+        sectionLabel("Subtitle / excerpt")
+        TextField("Short description",text:binding.excerpt,axis:.vertical).lineLimit(2...6)
+        if draft.featuredImageLocalPath != nil || draft.remoteFeaturedImageURL != nil {
+            TextField("Cover alt text",text:binding.featuredImageAlt)
+            if draft.featuredMediaId != nil { Text("Existing media uses the alt text saved in WordPress.").font(.callout) }
+        }
+        corePublishSummaryCard
+        if let cards = StudioExtensionRegistry.shared.provider.makePublishPreviewCards(state:state,draftId:draftId,siteHost:siteHost,permalink:fullPermalink) { cards }
                         // Inshorts 60-Word End-of-Article Summary (Core + Pro, Synced with Editor Toggle)
                         VStack(alignment: .leading, spacing: 7) {
                             HStack(spacing: 8) {
-                                sectionLabel("Inshorts 60w Summary")
+                                sectionLabel("End summary")
                                 if draft.includeEndSummary {
                                     let wc = draft.endSummaryWordCount
                                     Text(wc == 0 ? "Empty" : "\(wc)w")
@@ -228,39 +363,31 @@ struct PublishSheetView: View {
                             }
                         }
 
-                        // Categories (True intrinsic-width FlowLayout — zero bloated 2-line capsules)
-                        if !state.categories.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                sectionLabel("Categories")
-                                EditorialFlowLayout(spacing: 6, rowSpacing: 7) {
-                                    ForEach(Array(state.categories.prefix(16))) { cat in
-                                        let selected = draft.categoryIds.contains(cat.id)
-                                        Button {
-                                            state.mutateDraft(id: draftId, saveImmediately: true) { d in
-                                                if selected {
-                                                    d.categoryIds.removeAll { $0 == cat.id }
-                                                } else {
-                                                    d.categoryIds.append(cat.id)
-                                                }
-                                            }
-                                        } label: {
-                                            Text(cat.name)
-                                                .font(.system(size: 11.5, weight: .medium))
-                                                .lineLimit(1)
-                                                .fixedSize()
-                                                .foregroundStyle(selected ? Color.white : palette.inkPrimary)
-                                                .padding(.horizontal, 11)
-                                                .padding(.vertical, 5)
-                                                .background(selected ? palette.accentFill : palette.cardBg)
-                                                .clipShape(Capsule())
-                                                .overlay(Capsule().stroke(selected ? Color.clear : palette.hairline, lineWidth: 1))
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
+    }
+
+    @ViewBuilder private var optimization: some View {
+                        // Meta Description
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                sectionLabel("SEO Meta Description")
+                                Spacer()
+                                Text("\(draft.metaDescription.count)/155")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(draft.metaDescription.count > 160 ? palette.accent : palette.inkMuted)
                             }
+                            TextEditor(text: binding.metaDescription)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(palette.inkPrimary)
+                                .focused($focusedField, equals: .meta)
+                                .frame(height: 68)
+                                .scrollContentBackground(.hidden)
+                                .padding(8)
+                                .background(palette.cardBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                         }
 
+        readinessCard
                         // Optional Editorial Callouts (Pro Custom Theme Meta)
                         if StudioExtensionRegistry.shared.has(.customEditorialMeta) {
                             DisclosureGroup(isExpanded: $showEditorialExtras) {
@@ -297,74 +424,11 @@ struct PublishSheetView: View {
                                 sectionLabel("Editorial Callouts & Theme Meta")
                             }
                         }
-                    }
-                    .padding(20)
-                }
-                .frame(width: 390)
-                .background(palette.listBg)
-            }
-
-            Rectangle().fill(palette.hairline).frame(height: 1)
-
-            // Footer Action Bar
-            HStack {
-                if state.activeSite == nil {
-                    Button("+ Connect WordPress Blog") {
-                        dismiss()
-                        state.showAddBlogSheet = true
-                    }
-                    .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
-                } else {
-                    Label("Exports clean WordPress Gutenberg blocks", systemImage: "square.grid.2x2")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.inkMuted)
-                }
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: false))
-
-                Button {
-                    let wpStatus: String
-                    switch mode {
-                    case .publishNow: wpStatus = "publish"
-                    case .wpDraft: wpStatus = "draft"
-                    case .pending: wpStatus = "pending"
-                    case .schedule: wpStatus = "future"
-                    }
-                    let sched = mode == .schedule ? scheduledDate : nil
-                    Task { await state.publishDraft(id: draftId, targetWPStatus: wpStatus, scheduledDate: sched) }
-                } label: {
-                    HStack(spacing: 6) {
-                        if state.isBusy {
-                            ProgressView().controlSize(.small)
-                        }
-                        Text(primaryCTALabel)
-                    }
-                }
-                .buttonStyle(EditorialPillButtonStyle(palette: palette, isPrimary: true))
-                .disabled(state.isBusy || state.activeSite == nil || draft.title.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 14)
-            .background(palette.sidebarBg)
-        }
-        .frame(width: 880, height: 660)
-        .preferredColorScheme(state.studioTheme.colorScheme)
-        .onAppear {
-            // Clear automatic macOS first-responder text selection on URL Slug
-            DispatchQueue.main.async {
-                focusedField = nil
-                NSApp.keyWindow?.makeFirstResponder(nil)
-            }
-        }
-        .onChange(of: state.draftIndex(for: draftId)) { _, newIdx in
-            if newIdx == nil { dismiss() }
-        }
     }
 
     private var primaryCTALabel: String {
         switch mode {
-        case .publishNow: return draft.remoteWPId == nil ? "Publish Live Now" : "Update Live Post"
+        case .publishNow: return privateOnly ? "Publish privately" : draft.remoteWPId == nil ? "Publish Live Now" : "Update Live Post"
         case .wpDraft: return "Save as WP Draft"
         case .pending: return "Submit for Review"
         case .schedule: return "Schedule Post"
@@ -388,7 +452,7 @@ struct PublishSheetView: View {
                 ReadinessRing(score: audit.overallScore, palette: palette, size: 50)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
-                        Text("SEO · AEO · GEO Readiness")
+                        Text("Editorial checklist")
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(palette.inkPrimary)
                         Spacer()

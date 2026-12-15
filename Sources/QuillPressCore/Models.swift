@@ -25,6 +25,7 @@ public enum DraftStatus: String, Codable, CaseIterable, Sendable {
     case wpDraft = "WP Draft"
     case scheduled = "Scheduled"
     case published = "Published"
+    case privatePost = "Private"
 
     public var shortLabel: String { rawValue }
 }
@@ -37,7 +38,10 @@ public enum AIAuthMode: String, Codable, CaseIterable, Identifiable, Sendable {
 
 public struct OAuthProviderSettings: Codable, Equatable, Sendable {
     public var clientId: String
-    public var clientSecret: String
+    public var clientSecret: String = ""
+    enum CodingKeys: String, CodingKey {
+        case clientId, authorizeURL, tokenURL, scopes, customAPIBaseURL
+    }
     public var authorizeURL: String
     public var tokenURL: String
     public var scopes: String
@@ -323,6 +327,20 @@ public struct NewsWireItem: Identifiable, Codable, Equatable, Sendable {
 }
 
 public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
+    var tagIDs: [Int]?
+    var authorID: Int?
+    var remoteRevision: String?
+    var originalBody: String?
+    var originalEditorBody: String?
+    var syncedHash: String?
+    var remoteModified: Date?
+    var outcomeUnknown: Bool?
+    var assignment: String?
+    var notes: String?
+    var stage: String?
+    var queued: Bool?
+    var sourceQuality: String?
+
     public var id: UUID = UUID()
     public var siteId: UUID? = nil
     public var remoteWPId: Int? = nil
@@ -408,13 +426,26 @@ public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
-        siteId = try? c.decodeIfPresent(UUID.self, forKey: .siteId)
-        remoteWPId = try? c.decodeIfPresent(Int.self, forKey: .remoteWPId)
+        id = try c.decode(UUID.self, forKey: .id)
+        tagIDs = try c.decodeIfPresent([Int].self, forKey:.tagIDs)
+        authorID = try c.decodeIfPresent(Int.self, forKey:.authorID)
+        remoteRevision = try c.decodeIfPresent(String.self, forKey: .remoteRevision)
+        originalBody = try c.decodeIfPresent(String.self, forKey: .originalBody)
+        originalEditorBody = try c.decodeIfPresent(String.self, forKey: .originalEditorBody)
+        syncedHash = try c.decodeIfPresent(String.self, forKey: .syncedHash)
+        remoteModified = try c.decodeIfPresent(Date.self, forKey: .remoteModified)
+        outcomeUnknown = try c.decodeIfPresent(Bool.self, forKey: .outcomeUnknown)
+        assignment = try c.decodeIfPresent(String.self, forKey: .assignment)
+        notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        stage = try c.decodeIfPresent(String.self, forKey: .stage)
+        queued = try c.decodeIfPresent(Bool.self, forKey: .queued)
+        sourceQuality = try c.decodeIfPresent(String.self, forKey: .sourceQuality)
+        siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
+        remoteWPId = try c.decodeIfPresent(Int.self, forKey: .remoteWPId)
         title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
         slug = (try? c.decodeIfPresent(String.self, forKey: .slug)) ?? ""
         excerpt = (try? c.decodeIfPresent(String.self, forKey: .excerpt)) ?? ""
-        htmlBody = (try? c.decodeIfPresent(String.self, forKey: .htmlBody)) ?? "<p></p>"
+        htmlBody = try c.decode(String.self, forKey: .htmlBody)
         keyTakeaways = (try? c.decodeIfPresent(String.self, forKey: .keyTakeaways)) ?? ""
         spotlightFact = (try? c.decodeIfPresent(String.self, forKey: .spotlightFact)) ?? ""
         metaDescription = (try? c.decodeIfPresent(String.self, forKey: .metaDescription)) ?? ""
@@ -807,6 +838,7 @@ public struct ExtractedWebArticle: Sendable {
 }
 
 struct PersistedStudioState: Codable {
+    var desk = DeskData()
     var sites: [WPSiteConfig] = []
     var activeSiteId: UUID? = nil
     var categoriesBySite: [String: [WPCategory]] = [:]
@@ -822,7 +854,7 @@ struct PersistedStudioState: Codable {
     var useWebGrounding: Bool = false
     var houseStylePrompt: String = AIService.defaultHouseStyle
     var studioTheme: StudioTheme = .paper
-    var showProFeaturePreviews: Bool = true
+    var showProFeaturePreviews: Bool = false
     var featuredImageStrategy: FeaturedImageStrategy = .autoWaterfall
     var mirrorBlogThemeInEditor: Bool = false
 
@@ -868,11 +900,13 @@ struct PersistedStudioState: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        sites = (try? c.decodeIfPresent([WPSiteConfig].self, forKey: .sites)) ?? []
+        sites = try c.decodeIfPresent([WPSiteConfig].self, forKey: .sites) ?? []
         activeSiteId = try? c.decodeIfPresent(UUID.self, forKey: .activeSiteId)
         categoriesBySite = (try? c.decodeIfPresent([String: [WPCategory]].self, forKey: .categoriesBySite)) ?? [:]
         rssFeeds = (try? c.decodeIfPresent([RSSFeedSource].self, forKey: .rssFeeds)) ?? RSSFeedSource.universalStarterFeeds
-        drafts = (try? c.decodeIfPresent([ArticleDraft].self, forKey: .drafts)) ?? []
+        drafts = try c.decode([ArticleDraft].self, forKey: .drafts)
+        desk = try c.decodeIfPresent(DeskData.self, forKey: .desk) ?? DeskData()
+        guard Set(drafts.map(\.id)).count == drafts.count else { throw StudioError("Duplicate story identifiers") }
         rejectedURLs = (try? c.decodeIfPresent([String].self, forKey: .rejectedURLs)) ?? []
         selectedProvider = (try? c.decodeIfPresent(AIProvider.self, forKey: .selectedProvider)) ?? .gemini
         selectedModel = (try? c.decodeIfPresent(String.self, forKey: .selectedModel)) ?? selectedProvider.defaultModel

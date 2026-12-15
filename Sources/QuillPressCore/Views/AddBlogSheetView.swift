@@ -143,7 +143,7 @@ struct AddBlogSheetView: View {
                                 Label("Works on any WordPress 5.6+ HTTPS site with zero plugins.", systemImage: "checkmark.shield.fill")
                                     .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(palette.sage)
-                                Text("Clicking Sign In opens your blog's official WordPress approval screen in your browser, then returns you straight to QuillPress automatically via quillpress://.")
+                                Text("Clicking Sign In opens your blog's official WordPress approval screen in your browser, then returns you straight to QuillPress automatically.")
                                     .font(.system(size: 12))
                                     .foregroundStyle(palette.inkSecondary)
                                     .fixedSize(horizontal: false, vertical: true)

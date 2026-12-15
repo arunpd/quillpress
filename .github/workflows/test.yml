@@ -1,0 +1,11 @@
+name: Community
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/check.sh
+      - run: swift build -c release --product QuillPress

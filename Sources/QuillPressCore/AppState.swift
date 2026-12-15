@@ -12,6 +12,21 @@ public final class AppState {
     public var searchText: String = ""
     public var wireSearchText: String = ""
     public var isFocusMode: Bool = false
+    var preview = false
+    var assistantOpen = false
+    var sidebarVisible = true
+    var listVisible = true
+    var showingTrash = false
+    var allStories = false
+    var preferNav = false
+    var plannedDate: Date?
+    var plannedID: UUID?
+
+    var sidebarWidth: CGFloat = 202
+    var listWidth: CGFloat = 258
+    var writing = WritingStyle.load() {
+        didSet { writing.persist() }
+    }
     public var studioTheme: StudioTheme = .paper
 
     // Modals & Popovers
@@ -24,7 +39,7 @@ public final class AppState {
     public var triggerEditorRevision: Int = 0
 
     // Open-Core Goodwill Preference, Featured Image Waterfall, Live Blog Theme & OTA Updates
-    public var showProFeaturePreviews: Bool = true
+    public var showProFeaturePreviews: Bool = false
     public var featuredImageStrategy: FeaturedImageStrategy = .autoWaterfall
     public var mirrorBlogThemeInEditor: Bool = false
     public var isSyncingBlogTheme: Bool = false
@@ -68,7 +83,20 @@ public final class AppState {
     public var errorToast: String? = nil
     public var isSyncing: Bool = false
 
-    private let stateFileURL: URL
+    var desk = DeskData()
+    var inbox: [Exchange.Entry] = []
+    var store: LibraryStore?
+    public private(set) var saveLabel = "Saved locally"
+    public internal(set) var blocked: String?
+    public private(set) var saveFailed = false
+    var deskPanel: DeskPanel?
+    var tabs: [UUID] = []
+    var conflicts: [UUID: ArticleDraft] = [:]
+    var pendingProposal: ArticleDraft?
+    var proposalBase: ArticleDraft?
+    var editingProfile: String { activeSite?.id.uuidString ?? "offline" }
+    @ObservationIgnored var lastCheckpoint: [UUID: Date] = [:]
+    @ObservationIgnored var saveEpoch = 0
     @ObservationIgnored private var pendingSaveTask: Task<Void, Never>?
 
     public var palette: EditorialPalette { studioTheme.palette }
@@ -96,6 +124,10 @@ public final class AppState {
     }
 
     func updateOAuthSettings(_ settings: OAuthProviderSettings, for provider: AIProvider) {
+        if oauthSettings(for: provider).clientSecret != settings.clientSecret {
+            do { try KeychainHelper.requireSave(settings.clientSecret, account: "oauth.secret." + provider.rawValue) }
+            catch { errorToast = error.localizedDescription; return }
+        }
         oauthSettingsByProvider[provider.rawValue] = settings
         saveState()
     }
@@ -158,8 +190,20 @@ public final class AppState {
     }
 
     var publishedDrafts: [ArticleDraft] {
-        filterBySearch(activeSiteDrafts.filter { $0.status == .published })
+        filterBySearch(activeSiteDrafts.filter { $0.status == .published || $0.status == .privatePost })
             .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    public var savedWire: [NewsWireItem] { desk.savedStories ?? [] }
+
+    public func toggleSavedWire(_ item: NewsWireItem) {
+        guard blocked == nil, StudioExtensionRegistry.shared.has(.newsWireDiscovery) else { return }
+        if savedWire.contains(where: { $0.id == item.id }) {
+            desk.savedStories?.removeAll { $0.id == item.id }
+        } else {
+            desk.savedStories = [item] + savedWire
+        }
+        saveState()
     }
 
     public var freshWireItems: [NewsWireItem] {
@@ -179,7 +223,8 @@ public final class AppState {
     }
 
     public func mutateDraft(id: UUID, saveImmediately: Bool = false, _ mutate: (inout ArticleDraft) -> Void) {
-        guard let idx = draftIndex(for: id) else { return }
+        guard blocked == nil, let idx = draftIndex(for: id) else { return }
+        checkpoint(drafts[idx])
         mutate(&drafts[idx])
         if saveImmediately {
             saveStateImmediately()
@@ -194,7 +239,17 @@ public final class AppState {
             get: { self.draft(for: id) ?? ArticleDraft.empty(siteId: self.activeSite?.id) },
             set: { updated in
                 if let idx = self.draftIndex(for: id) {
+                    guard updated != self.drafts[idx] else { return }
+                    let previous = self.drafts[idx]
+                    self.checkpoint(previous)
                     self.drafts[idx] = updated
+                    if previous.title != updated.title, updated.remoteWPId == nil,
+                       previous.slug == updated.slug,
+                       updated.slug.isEmpty || updated.slug == EditorialHTMLConverter.slugify(previous.title) {
+                        self.drafts[idx].slug = EditorialHTMLConverter.slugify(updated.title)
+                    }
+                    self.drafts[idx].updatedAt = Date()
+                    self.saveState()
                 }
             }
         )
@@ -220,20 +275,30 @@ public final class AppState {
         }
     }
 
-    public init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("QuillPress", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        self.stateFileURL = dir.appendingPathComponent("studio-state.json")
-        loadState()
-        refreshCredentialCache()
+    init(testLibrary: LibraryStore) {
+        store = testLibrary
     }
 
-    func loadState() {
-        guard let data = try? Data(contentsOf: stateFileURL),
-              let saved = try? JSONDecoder().decode(PersistedStudioState.self, from: data) else {
-            return
-        }
+    public init() {
+        do {
+            let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("QuillPress")
+            let library = try LibraryStore(dir)
+            store = library
+            if let saved = try library.loadForUpgrade() { loadState(saved) }
+            for provider in AIProvider.allCases {
+                let secret = KeychainHelper.read(account: "oauth.secret." + provider.rawValue)
+                if !secret.isEmpty {
+                    var settings = oauthSettings(for: provider)
+                    settings.clientSecret = secret
+                    oauthSettingsByProvider[provider.rawValue] = settings
+                }
+            }
+            refreshCredentialCache()
+        } catch { blocked = error.localizedDescription }
+    }
+
+    func loadState(_ saved: PersistedStudioState) {
+        desk = saved.desk
         sites = saved.sites
         activeSiteId = saved.activeSiteId ?? saved.sites.first?.id
         categoriesBySite = saved.categoriesBySite
@@ -257,7 +322,7 @@ public final class AppState {
 
     /// Polite background OTA update check (at most once every 12 hours, delayed after startup).
     public func scheduleAutomaticUpdateCheck() {
-        guard UpdateService.shouldRunAutomaticCheck else { return }
+        guard desk.autoUpdates, UpdateService.shouldRunAutomaticCheck else { return }
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             guard let self else { return }
@@ -293,10 +358,12 @@ public final class AppState {
     /// Debounced persistence for frequent edits (keystrokes / WYSIWYG typing)
     public func saveState() {
         pendingSaveTask?.cancel()
+        saveEpoch += 1
+        saveLabel = "Saving…"
         pendingSaveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled, let self else { return }
-            self.writeStateSnapshotToDisk()
+            self.writeStateSnapshotToDisk(wait: false)
         }
     }
 
@@ -307,14 +374,15 @@ public final class AppState {
         writeStateSnapshotToDisk()
     }
 
-    private func writeStateSnapshotToDisk() {
-        let snapshot = PersistedStudioState(
+    private func writeStateSnapshotToDisk(wait: Bool = true) {
+        guard blocked == nil, let store else { return }
+        var snapshot = PersistedStudioState(
             sites: sites,
             activeSiteId: activeSiteId,
             categoriesBySite: categoriesBySite,
             rssFeeds: rssFeeds,
             drafts: drafts,
-            rejectedURLs: Array(rejectedURLs),
+            rejectedURLs: rejectedURLs.sorted(),
             selectedProvider: selectedProvider,
             selectedModel: selectedModel,
             authModesByProvider: authModesByProvider,
@@ -328,12 +396,23 @@ public final class AppState {
             featuredImageStrategy: featuredImageStrategy,
             mirrorBlogThemeInEditor: mirrorBlogThemeInEditor
         )
-        let targetURL = stateFileURL
-        Task.detached(priority: .utility) {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: targetURL, options: .atomic)
+        snapshot.desk = desk
+        saveEpoch += 1
+        let epoch = saveEpoch
+        if wait {
+            didSave(store.write(snapshot), epoch: epoch)
+        } else {
+            store.enqueue(snapshot) { [weak self] failure in
+                Task { @MainActor in self?.didSave(failure, epoch: epoch) }
             }
         }
+    }
+
+    private func didSave(_ failure: String?, epoch: Int) {
+        guard epoch == saveEpoch else { return }
+        saveFailed = failure != nil
+        saveLabel = failure ?? "Saved locally"
+        if let failure { errorToast = failure }
     }
 
     func setTheme(_ theme: StudioTheme) {
@@ -352,7 +431,7 @@ public final class AppState {
             oauthSettings: oauthSettings(for: selectedProvider),
             ollamaBaseURL: ollamaBaseURL,
             useWebGrounding: overrideGrounding ?? useWebGrounding,
-            houseStylePrompt: houseStylePrompt
+            houseStylePrompt: paidTools ? (desk.profiles[editingProfile].flatMap { $0.isEmpty ? nil : $0 } ?? houseStylePrompt) : houseStylePrompt
         )
     }
 
@@ -368,6 +447,7 @@ public final class AppState {
         setBusy("Waiting for WordPress sign-in in your browser...", step: "Approve QuillPress in your browser window")
         defer { clearBusy() }
         do {
+            guard URL(string: discovered.resolvedBaseURL)?.scheme == "https" else { throw StudioError("Use HTTPS to sign in.") }
             let (username, appPassword) = try await OAuthService.authorizeWordPressInBrowser(baseURL: discovered.resolvedBaseURL)
             var newSite = WPSiteConfig(
                 name: name,
@@ -380,7 +460,7 @@ public final class AppState {
             newSite.authorDisplayName = conn.displayName
             newSite.authorRole = conn.roles.first?.capitalized ?? "Author"
 
-            KeychainHelper.save(appPassword, account: newSite.keychainId)
+            try KeychainHelper.requireSave(appPassword, account: newSite.keychainId)
             sites.append(newSite)
             activeSiteId = newSite.id
             showAddBlogSheet = false
@@ -406,13 +486,14 @@ public final class AppState {
         setBusy("Signing in to \(name)...", step: "Authenticating \(username) over HTTPS")
         defer { clearBusy() }
         do {
+            guard URL(string: discovered.resolvedBaseURL)?.scheme == "https" else { throw StudioError("Use HTTPS to sign in.") }
             let result = try await WordPressService.signInWithPassword(site: tempSite, username: username, password: password)
             var savedSite = tempSite
             savedSite.username = result.username
             savedSite.authorDisplayName = result.displayName
             savedSite.authorRole = result.roles.first?.capitalized ?? "Author"
 
-            KeychainHelper.save(result.mintedAppPassword, account: savedSite.keychainId)
+            try KeychainHelper.requireSave(result.mintedAppPassword, account: savedSite.keychainId)
             sites.append(savedSite)
             activeSiteId = savedSite.id
             showAddBlogSheet = false
@@ -434,7 +515,7 @@ public final class AppState {
     }
 
     func removeSite(_ site: WPSiteConfig) {
-        KeychainHelper.save("", account: site.keychainId)
+        guard KeychainHelper.save("", account: site.keychainId) else { errorToast = "Could not remove saved password."; return }
         sites.removeAll { $0.id == site.id }
         categoriesBySite.removeValue(forKey: site.id.uuidString)
         if activeSiteId == site.id {
@@ -453,9 +534,9 @@ public final class AppState {
         defer { clearBusy() }
         do {
             let token = try await OAuthService.startPKCEFlow(provider: provider, settings: oauthSettings(for: provider))
-            KeychainHelper.save(token.accessToken, account: provider.oauthAccessTokenAccount)
+            try KeychainHelper.requireSave(token.accessToken, account: provider.oauthAccessTokenAccount)
             if let refresh = token.refreshToken {
-                KeychainHelper.save(refresh, account: provider.oauthRefreshTokenAccount)
+                try KeychainHelper.requireSave(refresh, account: provider.oauthRefreshTokenAccount)
             }
             activeAuthMode = .oauth
             markAuthChanged()
@@ -467,8 +548,7 @@ public final class AppState {
     }
 
     func disconnectOAuthForSelectedProvider() {
-        KeychainHelper.save("", account: selectedProvider.oauthAccessTokenAccount)
-        KeychainHelper.save("", account: selectedProvider.oauthRefreshTokenAccount)
+        guard KeychainHelper.save("", account: selectedProvider.oauthAccessTokenAccount), KeychainHelper.save("", account: selectedProvider.oauthRefreshTokenAccount) else { errorToast = "Keychain could not clear all tokens."; return }
         markAuthChanged()
         showToast("Disconnected \(selectedProvider.rawValue) OAuth")
     }
@@ -494,6 +574,7 @@ public final class AppState {
 
     @discardableResult
     public func createNewStory() -> UUID {
+        resetWorkspace()
         var draft = ArticleDraft.empty(siteId: activeSite?.id)
         if let firstCat = categories.first {
             draft.categoryIds = [firstCat.id]
@@ -509,7 +590,7 @@ public final class AppState {
     func duplicateDraft(_ draft: ArticleDraft) {
         var copy = draft
         copy.id = UUID()
-        copy.remoteWPId = nil
+        copy.disconnect()
         copy.publishedURL = nil
         copy.status = .localDraft
         copy.title = draft.title.isEmpty ? "Untitled Copy" : "\(draft.title) (Copy)"
@@ -523,7 +604,11 @@ public final class AppState {
     }
 
     func deleteDraft(_ draft: ArticleDraft) {
+        guard !isBusy else { return }
+        desk.trash.insert(draft, at: 0)
+        tabs.removeAll { $0 == draft.id }
         drafts.removeAll { $0.id == draft.id }
+        showToast("Moved to local Trash. Restore from Library.")
         if selectedDraftId == draft.id {
             switch selectedSection {
             case .scheduled:
@@ -553,7 +638,7 @@ public final class AppState {
         publishNow: Bool = false,
         createNewDraft: Bool = false
     ) async {
-        let targetDraftId: UUID? = createNewDraft ? nil : selectedDraftId
+        let targetDraftId: UUID? = createNewDraft || selectedDraft?.remoteWPId != nil || selectedDraft?.htmlBody != "<p></p>" || selectedDraft?.title.isEmpty != true ? nil : selectedDraftId
         let trimmedURL = normalizedSourceURL(sourceURL)
         let trimmedNotes = pastedNotes.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAngle = angle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -598,6 +683,7 @@ public final class AppState {
             applyGenerated(generated, toDraftId: resolvedId, sourceURL: trimmedURL, sourceName: sourceHost, remoteOG: extracted?.ogImageURL)
 
             // Run 3-tier smart featured image waterfall (Source -> Blog Library -> AI Cover)
+            mutateDraft(id: resolvedId) { $0.sourceQuality = extracted == nil ? "Brief or feed only" : "Source extracted" }
             await resolveFeaturedImageWaterfall(
                 forDraftId: resolvedId,
                 strategy: featuredImageStrategy,
@@ -605,7 +691,7 @@ public final class AppState {
             )
 
             if publishNow {
-                await publishDraft(id: resolvedId, targetWPStatus: "publish", scheduledDate: nil)
+                selectedDraftId = resolvedId; showPublishSheet = true
             } else {
                 let wc = extracted?.text.split(whereSeparator: \.isWhitespace).count ?? 0
                 showToast(wc > 0 ? "Drafted from \(wc)-word source — ready to refine" : "Story drafted with \(selectedModel)")
@@ -637,6 +723,7 @@ public final class AppState {
 
             let targetId = createNewStory()
             applyGenerated(generated, toDraftId: targetId, sourceURL: normalizedSourceURL(item.link), sourceName: item.feedName, remoteOG: extracted?.ogImageURL)
+            mutateDraft(id: targetId) { $0.sourceQuality = extracted == nil ? "Brief or feed only" : "Source extracted" }
             await resolveFeaturedImageWaterfall(
                 forDraftId: targetId,
                 strategy: featuredImageStrategy,
@@ -648,7 +735,7 @@ public final class AppState {
             saveStateImmediately()
 
             if publishNow {
-                await publishDraft(id: targetId, targetWPStatus: "publish", scheduledDate: nil)
+                selectedDraftId = targetId; showPublishSheet = true
             } else {
                 let title = draft(for: targetId)?.title ?? generated.headline
                 showToast("Drafted \"\(title)\"")
@@ -679,16 +766,18 @@ public final class AppState {
                 currentDraft: snapshot,
                 config: currentAIConfig(overrideGrounding: false)
             )
-            // Re-resolve by UUID in case drafts shifted while awaiting AI
-            guard let current = draft(for: targetId) else { return }
-            applyGenerated(
-                updated,
-                toDraftId: targetId,
-                sourceURL: current.sourceURL,
-                sourceName: current.sourceName,
-                remoteOG: current.remoteFeaturedImageURL
-            )
-            showToast("Updated story with \(selectedModel)")
+            var proposed = snapshot
+            proposed.title = updated.headline
+            proposed.htmlBody = updated.htmlBody
+            proposed.excerpt = updated.excerpt
+            proposed.keyTakeaways = updated.keyTakeaways.joined(separator: "\n")
+            proposed.spotlightFact = updated.spotlightFact
+            proposed.metaDescription = updated.metaDescription
+            if showPublishSheet {
+                showPublishSheet = false
+                try await Task.sleep(for: .milliseconds(350))
+            }
+            compareWith(proposed, base: snapshot)
         } catch {
             errorToast = error.localizedDescription
         }
@@ -700,18 +789,12 @@ public final class AppState {
     }
 
     func stripAllLongDashes(in draftId: UUID) {
-        guard let idx = draftIndex(for: draftId) else { return }
-        drafts[idx].title = EditorialHTMLConverter.stripLongDashes(drafts[idx].title)
-        drafts[idx].excerpt = EditorialHTMLConverter.stripLongDashes(drafts[idx].excerpt)
-        drafts[idx].htmlBody = EditorialHTMLConverter.stripLongDashes(drafts[idx].htmlBody)
-        drafts[idx].keyTakeaways = EditorialHTMLConverter.stripLongDashes(drafts[idx].keyTakeaways)
-        drafts[idx].spotlightFact = EditorialHTMLConverter.stripLongDashes(drafts[idx].spotlightFact)
-        drafts[idx].metaDescription = EditorialHTMLConverter.stripLongDashes(drafts[idx].metaDescription)
-        drafts[idx].endSummary = EditorialHTMLConverter.stripLongDashes(drafts[idx].endSummary)
-        drafts[idx].updatedAt = Date()
-        triggerEditorRevision += 1
-        saveStateImmediately()
-        showToast("Removed all em-dashes and en-dashes")
+        guard let before = draft(for: draftId), !before.protectedBlocks else { return }
+        var next = before
+        next.htmlBody = Prose.replace(next.htmlBody, find: "", with: "", punctuation: true)
+        next.title = EditorialHTMLConverter.stripLongDashes(next.title)
+        next.excerpt = EditorialHTMLConverter.stripLongDashes(next.excerpt)
+        compareWith(next, base: before)
     }
 
     private func applyGenerated(_ gen: AIGeneratedArticle, toDraftId draftId: UUID, sourceURL: String, sourceName: String, remoteOG: String?) {
@@ -955,7 +1038,7 @@ public final class AppState {
 
     public func syncActiveBlogTheme(silent: Bool = false) async {
         guard let site = activeSite else { return }
-        guard !isSyncingBlogTheme else { return }
+        guard paidTools, !isSyncingBlogTheme else { return }
         isSyncingBlogTheme = true
         defer { isSyncingBlogTheme = false }
         let profile = await WordPressService.fetchBlogThemeProfile(site: site)
@@ -1083,6 +1166,7 @@ public final class AppState {
     // MARK: - WordPress Sync & Publish
 
     public func syncWordPress() async {
+        guard !isSyncing, !isBusy, blocked == nil else { return }
         guard let site = activeSite else { return }
         let pass = currentWPPassword(for: site)
         guard !pass.isEmpty else { return }
@@ -1091,20 +1175,13 @@ public final class AppState {
 
         do {
             async let catsTask = WordPressService.fetchCategories(site: site)
-            async let postsTask = WordPressService.fetchPosts(site: site, appPassword: pass, perPage: 25)
-            async let themeTask = WordPressService.fetchBlogThemeProfile(site: site)
-            let (cats, remotePosts, themeProfile) = try await (catsTask, postsTask, themeTask)
+            async let postsTask = WordPressService.fetchPosts(site: site, appPassword: pass)
+            let (cats, remotePosts) = try await (catsTask, postsTask)
             categoriesBySite[site.id.uuidString] = cats
-            if let sIdx = sites.firstIndex(where: { $0.id == site.id }) {
-                sites[sIdx].blogTheme = themeProfile
-            }
+            if paidTools && mirrorBlogThemeInEditor { await syncActiveBlogTheme(silent: true) }
 
-            let existingRemoteIds = Set(drafts.filter { $0.siteId == site.id }.compactMap(\.remoteWPId))
-            for post in remotePosts {
-                if let rid = post.remoteWPId, !existingRemoteIds.contains(rid) {
-                    drafts.append(post)
-                }
-            }
+            for post in remotePosts { mergeRemote(post) }
+            if activeSiteId == site.id && selectedDraftId == nil { selectedDraftId = activeDraftsList.first?.id }
             saveStateImmediately()
         } catch {
             errorToast = error.localizedDescription
@@ -1117,20 +1194,30 @@ public final class AppState {
     }
 
     func publishDraft(id draftId: UUID, targetWPStatus: String, scheduledDate: Date?) async {
-        guard let snapshot = draft(for: draftId) else { return }
-        guard let site = activeSite else {
-            errorToast = "Connect a WordPress blog first to publish."
-            showAddBlogSheet = true
-            return
-        }
+        guard !isBusy, !isSyncing, blocked == nil, let idx = draftIndex(for: draftId),
+              let site = activeSite else { errorToast = "Connect a blog and wait for sync to finish."; return }
         let pass = currentWPPassword(for: site)
-        guard !pass.isEmpty else {
-            errorToast = "Sign in to \(site.name) first."
-            return
-        }
+        guard !pass.isEmpty else { errorToast = "Sign in first."; return }
+        let snapshot: ArticleDraft
+        do {
+            snapshot = try drafts[idx].bound(to: site.id)
+            guard conflicts[draftId] == nil, snapshot.outcomeUnknown != true else {
+                throw StudioError("Compare the WordPress copy or resolve an uncertain upload in Library first.")
+            }
+            if ["publish","future","private"].contains(targetWPStatus), ["For review","Changes requested"].contains(snapshot.stage ?? "") {
+                throw StudioError("This story is awaiting editorial approval. Save as a draft or submit it for review.")
+            }
+            try snapshot.validateBody()
+            guard targetWPStatus != "future" || (scheduledDate ?? .distantPast) > Date() else { throw StudioError("Choose a future time.") }
+            checkpoint(snapshot, force: true)
+            drafts[idx] = snapshot
+            saveStateImmediately()
+            guard !saveFailed else { return }
+        } catch { errorToast = error.localizedDescription; return }
 
         let verb: String
         switch targetWPStatus {
+        case "private": verb = "Publishing privately on \(site.name)…"
         case "publish": verb = "Publishing live to \(site.name)..."
         case "future": verb = "Scheduling on \(site.name)..."
         case "pending": verb = "Submitting for review on \(site.name)..."
@@ -1148,32 +1235,41 @@ public final class AppState {
                 appPassword: pass,
                 includeCustomEditorialMeta: StudioExtensionRegistry.shared.has(.customEditorialMeta)
             )
-            // Re-resolve by UUID after await
             if let idx = draftIndex(for: draftId) {
+                let untouched = drafts[idx].fingerprint == snapshot.fingerprint
+                var sent = snapshot
+                sent.htmlBody = result.resolvedHTML
+                if let raw = result.serverBody, raw.contains("<!-- wp:") {
+                    sent.htmlBody = raw
+                    sent.includeEndSummary = false
+                }
+                sent.slug = result.slug
+                sent.featuredMediaId = result.featuredMediaId
+                if untouched { drafts[idx] = sent; triggerEditorRevision += 1 }
                 drafts[idx].remoteWPId = result.postId
                 drafts[idx].publishedURL = result.link
-                drafts[idx].slug = result.slug
-                drafts[idx].scheduledDate = scheduledDate
-                if let uploadedMediaId = result.featuredMediaId {
-                    drafts[idx].featuredMediaId = uploadedMediaId
+                drafts[idx].status = ArticleDraft.status(for: result.status)
+                drafts[idx].scheduledDate = result.status == "future" ? result.date : nil
+                drafts[idx].remoteRevision = result.remoteRevision
+                if !untouched, sent.htmlBody != result.resolvedHTML {
+                    // Retain edits made during the network request and require comparison on sync.
+                    drafts[idx].remoteRevision = nil
                 }
-                if drafts[idx].htmlBody != result.resolvedHTML {
-                    drafts[idx].htmlBody = result.resolvedHTML
-                    triggerEditorRevision += 1
-                }
-                switch targetWPStatus {
-                case "publish": drafts[idx].status = .published
-                case "future": drafts[idx].status = .scheduled
-                case "pending": drafts[idx].status = .pendingReview
-                default: drafts[idx].status = .wpDraft
-                }
+                drafts[idx].originalBody = result.serverBody
+                drafts[idx].originalEditorBody = sent.htmlBody
+                drafts[idx].syncedHash = sent.fingerprint
+                drafts[idx].queued = nil
+                drafts[idx].outcomeUnknown = nil
                 drafts[idx].updatedAt = Date()
             }
             showPublishSheet = false
             saveStateImmediately()
-
-            let linkURL = URL(string: result.link)
-            showToast(targetWPStatus == "publish" ? "Published live on \(site.name)!" : "Saved to \(site.name) (\(targetWPStatus))", actionURL: linkURL)
+            if saveFailed { errorToast = "WordPress accepted this post but the local save failed. Save before quitting."; return }
+            showToast("WordPress · \(site.name) · \(result.status)", actionURL: URL(string: result.link))
+            if !result.metaSaved { errorToast = "WordPress did not confirm all SEO or custom metadata." }
+        } catch let error as UncertainPost {
+            mutateDraft(id: draftId, saveImmediately: true) { $0.outcomeUnknown = true }
+            errorToast = error.localizedDescription
         } catch {
             errorToast = error.localizedDescription
         }

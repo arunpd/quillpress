@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -33,7 +34,15 @@ struct WPPublishResult: Sendable {
     let slug: String
     let status: String
     let resolvedHTML: String
+    let remoteRevision: String?
+    let serverBody: String?
+    let date: Date?
+    let metaSaved: Bool
     let featuredMediaId: Int?
+}
+
+struct UncertainPost: LocalizedError {
+    var errorDescription: String? { "Upload outcome unknown. Check WordPress before retrying from Library." }
 }
 
 enum WordPressService {
@@ -121,10 +130,6 @@ enum WordPressService {
                     }
                 }
             }
-        }
-
-        if iconURL == nil, let host = URL(string: resolvedBase)?.host {
-            iconURL = "https://www.google.com/s2/favicons?domain=\(host)&sz=128"
         }
 
         return WPDiscoveredSite(
@@ -246,19 +251,62 @@ enum WordPressService {
         return decoded.filter { $0.slug != "uncategorized" }
     }
 
-    static func fetchPosts(site: WPSiteConfig, appPassword: String, statuses: String = "draft,pending,future,publish", perPage: Int = 25) async throws -> [ArticleDraft] {
-        guard let url = URL(string: "\(site.normalizedBaseURL)/wp-json/wp/v2/posts?status=\(statuses)&per_page=\(perPage)&context=edit") else {
-            return []
+    struct Term: Decodable, Identifiable {
+        let id: Int
+        let name: String
+    }
+    static func choices(site:WPSiteConfig, password:String, authors:Bool, query:String = "") async throws -> [Term] {
+        let route = authors ? "users" : "tags"
+        guard !password.isEmpty, var endpoint = URLComponents(string:"\(site.normalizedBaseURL)/wp-json/wp/v2/\(route)") else { throw StudioError("Connect this site first.") }
+        endpoint.queryItems = [URLQueryItem(name:"per_page",value:"100"),URLQueryItem(name:"search",value:query),URLQueryItem(name:"_fields",value:"id,name")]
+        guard let url = endpoint.url else { throw StudioError("Invalid site") }
+        var request = URLRequest(url:url,timeoutInterval:15)
+        request.setValue(authHeader(username:site.username,appPassword:password),forHTTPHeaderField:"Authorization")
+        let (data,response) = try await URLSession.shared.data(for:request)
+        try validateHTTP(response,data:data)
+        return try JSONDecoder().decode([Term].self,from:data)
+    }
+
+    private struct PrivateListingDenied: Error {}
+
+    static func fetchPosts(site: WPSiteConfig, appPassword: String, statuses: String = "draft,pending,future,publish,private", perPage: Int = 100, session: URLSession = .shared) async throws -> [ArticleDraft] {
+        var all: [ArticleDraft] = []
+        var page = 1
+        repeat {
+            let posts: [ArticleDraft], pages: Int
+            do {
+                (posts, pages) = try await fetchPage(site: site, appPassword: appPassword, statuses: statuses, perPage: perPage, page: page, session: session)
+            } catch is PrivateListingDenied {
+                return try await fetchPosts(site:site, appPassword:appPassword, statuses:"draft,pending,future,publish", perPage:perPage, session:session)
+            }
+            all += posts
+            if page >= pages { break }
+            page += 1
+            try Task.checkCancellation()
+        } while true
+        return all
+    }
+
+    private static func fetchPage(site: WPSiteConfig, appPassword: String, statuses: String, perPage: Int, page: Int, session: URLSession) async throws -> ([ArticleDraft], Int) {
+        guard let url = URL(string: "\(site.normalizedBaseURL)/wp-json/wp/v2/posts?status=\(statuses)&per_page=\(perPage)&context=edit&page=\(page)&orderby=id&order=desc") else {
+            throw StudioError("Invalid blog URL")
         }
         var req = URLRequest(url: url, timeoutInterval: 25)
         if !appPassword.isEmpty {
             req.setValue(authHeader(username: site.username, appPassword: appPassword), forHTTPHeaderField: "Authorization")
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
+        if statuses == "draft,pending,future,publish,private", let http = resp as? HTTPURLResponse,
+           [400,403].contains(http.statusCode),
+           let error = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+           ["rest_invalid_param","rest_forbidden_status","rest_forbidden"].contains(error["code"] as? String ?? "") {
+            throw PrivateListingDenied()
+        }
         try validateHTTP(resp, data: data)
 
-        guard let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
-        return arr.compactMap { item -> ArticleDraft? in
+        guard let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw StudioError("Invalid posts response") }
+        let pages = Int((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-WP-TotalPages") ?? "") ?? 1
+        let posts = arr.compactMap { item -> ArticleDraft? in
             guard let id = item["id"] as? Int else { return nil }
             let titleObj = item["title"] as? [String: Any]
             let titleRaw = (titleObj?["raw"] as? String) ?? (titleObj?["rendered"] as? String) ?? "Untitled"
@@ -280,6 +328,7 @@ enum WordPressService {
 
             let status: DraftStatus
             switch statusStr {
+            case "private": status = .privatePost
             case "publish": status = .published
             case "future": status = .scheduled
             case "pending": status = .pendingReview
@@ -297,15 +346,13 @@ enum WordPressService {
             }
 
             let cleanBodyHTML = EditorialHTMLConverter.fromWordPressHTML(contentRaw)
-            let extractedSummary = EditorialHTMLConverter.extractEndSummary(from: cleanBodyHTML)
-
-            return ArticleDraft(
+            var draft = ArticleDraft(
                 siteId: site.id,
                 remoteWPId: id,
-                title: EditorialHTMLConverter.stripHTML(titleRaw),
+                title: titleRaw,
                 slug: slug,
-                excerpt: EditorialHTMLConverter.stripHTML(excerptRaw),
-                htmlBody: extractedSummary.bodyHTML,
+                excerpt: excerptRaw,
+                htmlBody: cleanBodyHTML,
                 keyTakeaways: takeaways,
                 spotlightFact: spotlight,
                 metaDescription: metaDesc,
@@ -320,9 +367,42 @@ enum WordPressService {
                 sourceURL: "",
                 sourceName: site.name,
                 aiProviderUsed: nil,
-                endSummary: extractedSummary.summaryText ?? "",
-                includeEndSummary: true
+                endSummary: "",
+                includeEndSummary: false
             )
+            draft.authorID = item["author"] as? Int
+            draft.tagIDs = item["tags"] as? [Int]
+            draft.remoteRevision = revision(item)
+            draft.originalBody = contentObj?["raw"] as? String
+            draft.originalEditorBody = cleanBodyHTML
+            draft.remoteModified = (item["modified_gmt"] as? String).flatMap { parseWPDate($0, isGMT: true) }
+            draft.syncedHash = draft.fingerprint
+            return draft
+        }
+        return (posts, pages)
+    }
+
+    static func revision(_ item: [String:Any]) -> String? {
+        guard let stamp = item["modified_gmt"] as? String,
+              let body = (item["content"] as? [String:Any])?["raw"] as? String else { return nil }
+        let fields = ["title","excerpt"].map { (item[$0] as? [String:Any])?["raw"] as? String ?? "" }
+        return stamp + Data(SHA256.hash(data: Data(([body]+fields).joined(separator: "\u{0}").utf8))).base64EncodedString()
+    }
+
+    static func verify(_ draft: ArticleDraft, site: WPSiteConfig, password: String, session: URLSession = .shared) async throws {
+        guard draft.siteId == site.id else { throw StudioError("Incorrect blog") }
+        guard let id = draft.remoteWPId else { return }
+        guard let revision = draft.remoteRevision,
+              let url = URL(string: "\(site.normalizedBaseURL)/wp-json/wp/v2/posts/\(id)?context=edit") else {
+            throw StudioError("Sync and compare this post before updating it.")
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue(authHeader(username: site.username, appPassword: password), forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
+        try validateHTTP(response, data: data)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String:Any],
+              json["id"] as? Int == id, Self.revision(json) == revision else {
+            throw StudioError("WordPress changed. Sync and compare versions first.")
         }
     }
 
@@ -344,6 +424,8 @@ enum WordPressService {
     }
 
     static func uploadImageData(_ imageData: Data, filename: String, altText: String, site: WPSiteConfig, appPassword: String) async throws -> (id: Int, sourceURL: String) {
+        let cacheKey = site.id.uuidString + ":" + altText + ":" + Data(SHA256.hash(data:imageData)).base64EncodedString()
+        if let cached = await UploadCache.shared.get(cacheKey) { return (cached.id, cached.source) }
         let payloadData: Data
         let contentType: String
         var cleanName = filename.isEmpty ? "image-\(Int(Date().timeIntervalSince1970)).jpg" : filename
@@ -387,8 +469,10 @@ enum WordPressService {
             altReq.setValue(authHeader(username: site.username, appPassword: appPassword), forHTTPHeaderField: "Authorization")
             altReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
             altReq.httpBody = try? JSONSerialization.data(withJSONObject: ["alt_text": altText])
-            _ = try? await URLSession.shared.data(for: altReq)
+            let (altData, altResponse) = try await URLSession.shared.data(for: altReq)
+            try validateHTTP(altResponse, data: altData)
         }
+        await UploadCache.shared.put(cacheKey, id:mediaId, source:sourceURL)
         return (mediaId, sourceURL)
     }
 
@@ -429,7 +513,7 @@ enum WordPressService {
             guard let fullRange = Range(match.range(at: 1), in: updated),
                   let b64Range = Range(match.range(at: 3), in: updated) else { continue }
             let b64String = String(updated[b64Range])
-            guard let rawData = Data(base64Encoded: b64String, options: .ignoreUnknownCharacters) else { continue }
+            guard let rawData = Data(base64Encoded: b64String, options: .ignoreUnknownCharacters), NSImage(data:rawData) != nil else { throw StudioError("Cannot read an inline image.") }
             let uploaded = try await uploadImageData(
                 rawData,
                 filename: "inline-image-\(Int(Date().timeIntervalSince1970))-\(idx).jpg",
@@ -448,43 +532,31 @@ enum WordPressService {
         scheduledDate: Date?,
         site: WPSiteConfig,
         appPassword: String,
-        includeCustomEditorialMeta: Bool = false
+        includeCustomEditorialMeta: Bool = false, session: URLSession = .shared
     ) async throws -> WPPublishResult {
         guard !appPassword.isEmpty else {
             throw NSError(domain: "QuillPress.WP", code: 401, userInfo: [NSLocalizedDescriptionKey: "Not signed in to \(site.name). Open Preferences → Blogs to connect."])
         }
 
+        try await verify(draft, site: site, password: appPassword, session: session)
+        try draft.validateBody()
         // 1. Upload any embedded inline images to WordPress Media Library
-        let resolvedHTML = try await uploadEmbeddedInlineImages(in: draft.htmlBody, site: site, appPassword: appPassword)
-        let extractedBody = EditorialHTMLConverter.extractEndSummary(from: resolvedHTML)
-        let resolvedBodyHTML = extractedBody.bodyHTML
+        let resolvedHTML = draft.protectedBlocks ? draft.htmlBody : try await uploadEmbeddedInlineImages(in: draft.htmlBody, site: site, appPassword: appPassword)
+        let resolvedBodyHTML = resolvedHTML
         let baseGutenbergHTML = EditorialHTMLConverter.toWordPressGutenbergHTML(resolvedBodyHTML)
-        let effectiveEndSummary = draft.hasEndSummaryContent
-            ? draft.endSummary
-            : (extractedBody.summaryText ?? "")
-        let gutenbergHTML = EditorialHTMLConverter.applyEndSummary(
-            to: baseGutenbergHTML,
-            summaryText: effectiveEndSummary,
-            include: draft.includeEndSummary
-        )
+        let gutenbergHTML = draft.publishBody(converted: baseGutenbergHTML)
 
         // 2. Upload featured cover image if local file or unuploaded remote OG image
         var mediaId = draft.featuredMediaId
         if let localPath = draft.featuredImageLocalPath, !localPath.isEmpty, mediaId == nil {
             let uploaded = try await uploadMedia(localPath: localPath, altText: draft.featuredImageAlt.isEmpty ? draft.title : draft.featuredImageAlt, site: site, appPassword: appPassword)
             mediaId = uploaded.id
-        } else if mediaId == nil, let ogStr = draft.remoteFeaturedImageURL, let ogURL = URL(string: ogStr),
-                  let (ogData, resp) = try? await URLSession.shared.data(from: ogURL),
-                  let http = resp as? HTTPURLResponse, http.statusCode < 400, ogData.count > 4000 {
-            if let uploaded = try? await uploadImageData(
-                ogData,
-                filename: "\(EditorialHTMLConverter.slugify(draft.title.isEmpty ? "cover" : draft.title)).jpg",
-                altText: draft.featuredImageAlt.isEmpty ? draft.title : draft.featuredImageAlt,
-                site: site,
-                appPassword: appPassword
-            ) {
-                mediaId = uploaded.id
-            }
+        } else if mediaId == nil, let ogStr = draft.remoteFeaturedImageURL, !ogStr.isEmpty {
+            guard let url = URL(string: ogStr), url.scheme == "https" else { throw StudioError("Choose an HTTPS cover image.") }
+            let (bytes, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  NSImage(data: bytes) != nil else { throw StudioError("Cover download failed. Replace or remove it.") }
+            mediaId = try await uploadImageData(bytes, filename: "cover.jpg", altText: draft.featuredImageAlt, site: site, appPassword: appPassword).id
         }
 
         let endpoint = draft.remoteWPId != nil
@@ -495,11 +567,11 @@ enum WordPressService {
             throw NSError(domain: "QuillPress.WP", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid post endpoint."])
         }
 
-        let cleanTitle = EditorialHTMLConverter.stripLongDashes(draft.title)
-        let cleanExcerpt = EditorialHTMLConverter.stripLongDashes(draft.excerpt)
-        let cleanTakeaways = EditorialHTMLConverter.stripLongDashes(draft.keyTakeaways)
-        let cleanSpotlight = EditorialHTMLConverter.stripLongDashes(draft.spotlightFact)
-        let cleanMetaDesc = EditorialHTMLConverter.stripLongDashes(draft.metaDescription)
+        let cleanTitle = draft.title
+        let cleanExcerpt = draft.excerpt
+        let cleanTakeaways = draft.keyTakeaways
+        let cleanSpotlight = draft.spotlightFact
+        let cleanMetaDesc = draft.metaDescription
 
         var payload: [String: Any] = [
             "title": cleanTitle,
@@ -508,18 +580,22 @@ enum WordPressService {
             "status": targetWPStatus
         ]
         if !draft.slug.trimmingCharacters(in: .whitespaces).isEmpty {
-            payload["slug"] = EditorialHTMLConverter.slugify(draft.slug)
+            payload["slug"] = draft.remoteWPId == nil ? EditorialHTMLConverter.slugify(draft.slug) : draft.slug
         }
+        if let tags = draft.tagIDs { payload["tags"] = tags }
+        if let author = draft.authorID { payload["author"] = author }
         if !draft.categoryIds.isEmpty {
             payload["categories"] = draft.categoryIds
         }
         if let mediaId {
             payload["featured_media"] = mediaId
         }
-        if targetWPStatus == "future", let scheduledDate {
+        // WordPress inherits date_gmt when changing status. Explicitly unschedule on Publish Now.
+        let immediate = ["publish","private"].contains(targetWPStatus) && draft.status == .scheduled
+        if let scheduledDate = immediate ? Date() : (targetWPStatus == "future" ? scheduledDate : nil) {
             let iso = ISO8601DateFormatter()
             iso.formatOptions = [.withInternetDateTime]
-            payload["date"] = iso.string(from: scheduledDate)
+            payload["date_gmt"] = iso.string(from: scheduledDate)
         }
 
         var metaDict: [String: String] = [:]
@@ -537,13 +613,19 @@ enum WordPressService {
         req.setValue(authHeader(username: site.username, appPassword: appPassword), forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        if draft.remoteWPId != nil { try await verify(draft, site: site, password: appPassword, session: session) }
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let data: Data
+        let resp: URLResponse
+        do { (data, resp) = try await session.data(for: req) }
+        catch { throw UncertainPost() }
+        if (resp as? HTTPURLResponse)?.statusCode ?? 500 >= 500 { throw UncertainPost() }
         try validateHTTP(resp, data: data)
 
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let postId = json["id"] as? Int else {
-            throw NSError(domain: "QuillPress.WP", code: 500, userInfo: [NSLocalizedDescriptionKey: "Unexpected WordPress publish response."])
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let postId = json["id"] as? Int, json["status"] is String,
+              draft.remoteWPId == nil || draft.remoteWPId == postId else {
+            throw UncertainPost()
         }
         return WPPublishResult(
             postId: postId,
@@ -551,6 +633,10 @@ enum WordPressService {
             slug: (json["slug"] as? String) ?? draft.slug,
             status: (json["status"] as? String) ?? targetWPStatus,
             resolvedHTML: resolvedBodyHTML,
+            remoteRevision: revision(json),
+            serverBody: (json["content"] as? [String:Any])?["raw"] as? String,
+            date: (json["date_gmt"] as? String).flatMap { parseWPDate($0, isGMT: true) },
+            metaSaved: metaDict.allSatisfy { (json["meta"] as? [String:Any])?[$0.key] as? String == $0.value },
             featuredMediaId: mediaId
         )
     }
@@ -633,7 +719,7 @@ enum WordPressService {
                 ?? sourceURL
             return WPMediaItem(
                 id: id,
-                title: EditorialHTMLConverter.stripHTML(titleRaw),
+                title: titleRaw,
                 altText: EditorialHTMLConverter.decodeEntities(alt),
                 sourceURL: sourceURL,
                 thumbnailURL: thumb,

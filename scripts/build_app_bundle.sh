@@ -6,8 +6,8 @@ set -euo pipefail
 #   ./scripts/build_app_bundle.sh pro    -> Builds Full Pro Edition (QuillPress Pro.app + QuillPress-Pro-1.0.0.dmg)
 EDITION="${1:-pro}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="1.0.0"
-BUILD_NUM="1"
+VERSION="${VERSION:-1.2.0}"
+BUILD_NUM="${BUILD_NUM:-120}"
 DIST_DIR="$ROOT_DIR/dist"
 
 if [ "$EDITION" = "core" ] || [ ! -d "$ROOT_DIR/Sources/QuillPressPro" ]; then
@@ -39,16 +39,24 @@ if [ -z "${SDKROOT:-}" ] && [ "$(xcode-select -p 2>/dev/null)" = "/Library/Devel
 fi
 
 cd "$ROOT_DIR"
+export CLANG_MODULE_CACHE_PATH="$ROOT_DIR/.build/cache"
 echo "Building ${APP_DISPLAY_NAME} [${EDITION}] v${VERSION} (product=${PRODUCT_NAME}, SDK=${SDKROOT:-default})..."
-swift build -c release --product "${PRODUCT_NAME}"
+if [[ -n "${LOCAL_BINARY_DIR:-}" ]]; then
+  BIN_PATH="$LOCAL_BINARY_DIR/$PRODUCT_NAME"
+else
+swift build --disable-sandbox --build-system native -c release --product "$PRODUCT_NAME"
 
-BIN_PATH="$(swift build -c release --show-bin-path)/${PRODUCT_NAME}"
+BIN_PATH="$(swift build --disable-sandbox --build-system native -c release --show-bin-path)/${PRODUCT_NAME}"
 
+fi
 rm -rf "$BUNDLE_DIR" "$ICONSET_DIR"
 mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources" "$ICONSET_DIR"
 cp "$BIN_PATH" "$BUNDLE_DIR/Contents/MacOS/${PRODUCT_NAME}"
 chmod +x "$BUNDLE_DIR/Contents/MacOS/${PRODUCT_NAME}"
 
+if [ -f "$ROOT_DIR/Artwork/Lakeside.png" ]; then
+  cp "$ROOT_DIR/Artwork/Lakeside.png" "$BUNDLE_DIR/Contents/Resources/"
+fi
 # Render bespoke QuillPress macOS AppIcon (.icns)
 cat > "$DIST_DIR/gen_icon_${EDITION}.swift" << 'SWIFT'
 import AppKit
@@ -142,7 +150,7 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << EOF
       <string>${BUNDLE_ID}</string>
       <key>CFBundleURLSchemes</key>
       <array>
-        <string>quillpress</string>
+        <string>quillpress-${EDITION}</string>
       </array>
     </dict>
   </array>
@@ -160,6 +168,11 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << EOF
 </plist>
 EOF
 
+if [[ -n "${LOCAL_BINARY_DIR:-}" ]]; then
+    codesign --force --sign - "$BUNDLE_DIR"
+    echo "Local build at $BUNDLE_DIR"
+    exit 0
+fi
 # Code Signing (Auto-detect Apple Developer ID Application cert; fallback to ad-hoc if none installed)
 SIGN_IDENTITY="${DEVELOPER_ID_APP:-}"
 if [ -z "$SIGN_IDENTITY" ]; then
@@ -171,10 +184,9 @@ if [ -n "$SIGN_IDENTITY" ]; then
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$BUNDLE_DIR"
   codesign --verify --deep --strict --verbose=1 "$BUNDLE_DIR"
 else
-  echo "No Developer ID Application certificate found in Keychain — using ad-hoc dev signing."
-  codesign --force --deep --sign - "$BUNDLE_DIR" 2>/dev/null || true
+  echo "Developer ID required" >&2; exit 1
+
 fi
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$BUNDLE_DIR" 2>/dev/null || true
 
 DMG_STAGE="$DIST_DIR/dmg_stage_${EDITION}"
 DMG_PATH="$DIST_DIR/${DMG_FILENAME}"
@@ -198,7 +210,7 @@ if [ -n "$SIGN_IDENTITY" ]; then
     xcrun stapler validate "$DMG_PATH"
     echo "NOTARIZED & STAPLED: $DMG_PATH"
   else
-    echo "Signed with Developer ID (notarization skipped — run ./scripts/setup_notary_profile.sh to enable automatic Apple notarization)."
+    echo "Missing notarization. Release blocked." >&2; exit 1
   fi
 fi
 

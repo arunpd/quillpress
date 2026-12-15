@@ -30,11 +30,13 @@ public enum KeychainHelper {
             return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
         }
 
-        // Fallback: delete stale entry and re-add only if update failed for another reason
-        var insert = query
-        insert[kSecValueData as String] = data
-        SecItemDelete(query as CFDictionary)
-        return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
+        return false
+    }
+
+    public static func requireSave(_ value: String, account: String) throws {
+        guard save(value, account: account), read(account: account) == value else {
+            throw StudioError("Could not save credentials. Check Keychain access and retry.")
+        }
     }
 
     public static func read(account: String) -> String {

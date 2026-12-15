@@ -47,6 +47,10 @@ if hasProModule {
     )
 }
 
+if hasProModule {
+    targets.append(.testTarget(name: "QuillPressProTests", dependencies: ["QuillPressPro"]))
+}
+targets.append(.testTarget(name: "QuillPressTests", dependencies: ["QuillPressCore"]))
 let package = Package(
     name: "QuillPress",
     platforms: [
