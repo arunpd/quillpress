@@ -9,4 +9,4 @@ if [[ "$(xcode-select -p)" == "$clt" ]]; then
     opts=(-Xswiftc "-F$frameworks" -Xswiftc -plugin-path -Xswiftc "$clt/usr/lib/swift/host/plugins/testing" -Xlinker -F -Xlinker "$frameworks" -Xlinker -rpath -Xlinker "$frameworks")
 fi
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/cache"
-swift test --disable-sandbox --build-system native -j 6 "${opts[@]}" "$@"
+swift test --disable-sandbox --build-system native -j 6 ${opts[@]+"${opts[@]}"} "$@"
