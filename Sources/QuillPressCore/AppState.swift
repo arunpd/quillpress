@@ -14,16 +14,18 @@ public final class AppState {
     public var isFocusMode: Bool = false
     var preview = false
     var assistantOpen = false
-    var sidebarVisible = true
+    var inspectorOpen = false
+    var reviewedImages: [UUID:ImageReview] = [:]
+    var sidebarVisible = false
     var listVisible = true
     var showingTrash = false
-    var allStories = false
+    var allStories = true
     var preferNav = false
     var plannedDate: Date?
     var plannedID: UUID?
 
     var sidebarWidth: CGFloat = 202
-    var listWidth: CGFloat = 258
+    var listWidth: CGFloat = 285
     var writing = WritingStyle.load() {
         didSet { writing.persist() }
     }
@@ -225,7 +227,14 @@ public final class AppState {
     public func mutateDraft(id: UUID, saveImmediately: Bool = false, _ mutate: (inout ArticleDraft) -> Void) {
         guard blocked == nil, let idx = draftIndex(for: id) else { return }
         checkpoint(drafts[idx])
+        let previous = drafts[idx]
         mutate(&drafts[idx])
+        if drafts[idx].hasFeaturedImage { drafts[idx].clearRemoteCover = nil }
+        if previous.featuredImageLocalPath != drafts[idx].featuredImageLocalPath ||
+            previous.featuredMediaId != drafts[idx].featuredMediaId || previous.remoteFeaturedImageURL != drafts[idx].remoteFeaturedImageURL {
+            drafts[idx].imageCredit = nil
+        }
+        resetReviewIfChanged(previous, drafts[idx])
         if saveImmediately {
             saveStateImmediately()
         } else {
@@ -242,6 +251,7 @@ public final class AppState {
                     guard updated != self.drafts[idx] else { return }
                     let previous = self.drafts[idx]
                     self.checkpoint(previous)
+                    self.resetReviewIfChanged(previous, updated)
                     self.drafts[idx] = updated
                     if previous.title != updated.title, updated.remoteWPId == nil,
                        previous.slug == updated.slug,
@@ -1207,6 +1217,7 @@ public final class AppState {
             if ["publish","future","private"].contains(targetWPStatus), ["For review","Changes requested"].contains(snapshot.stage ?? "") {
                 throw StudioError("This story is awaiting editorial approval. Save as a draft or submit it for review.")
             }
+            guard reviewedImage(snapshot) else { throw StudioError("Review the source image or leave it out before sending.") }
             try snapshot.validateBody()
             guard targetWPStatus != "future" || (scheduledDate ?? .distantPast) > Date() else { throw StudioError("Choose a future time.") }
             checkpoint(snapshot, force: true)
@@ -1239,12 +1250,15 @@ public final class AppState {
                 let untouched = drafts[idx].fingerprint == snapshot.fingerprint
                 var sent = snapshot
                 sent.htmlBody = result.resolvedHTML
-                if let raw = result.serverBody, raw.contains("<!-- wp:") {
+                let serverBody = result.serverBody.map { ArticleDraft.splitCredit($0).body }
+                if let raw = serverBody, raw.contains("<!-- wp:") {
                     sent.htmlBody = raw
                     sent.includeEndSummary = false
                 }
                 sent.slug = result.slug
                 sent.featuredMediaId = result.featuredMediaId
+                sent.clearRemoteCover = nil
+                reviewedImages[draftId] = nil
                 if untouched { drafts[idx] = sent; triggerEditorRevision += 1 }
                 drafts[idx].remoteWPId = result.postId
                 drafts[idx].publishedURL = result.link
@@ -1255,7 +1269,7 @@ public final class AppState {
                     // Retain edits made during the network request and require comparison on sync.
                     drafts[idx].remoteRevision = nil
                 }
-                drafts[idx].originalBody = result.serverBody
+                drafts[idx].originalBody = serverBody
                 drafts[idx].originalEditorBody = sent.htmlBody
                 drafts[idx].syncedHash = sent.fingerprint
                 drafts[idx].queued = nil

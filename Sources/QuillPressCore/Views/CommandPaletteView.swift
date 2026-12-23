@@ -30,6 +30,9 @@ struct CommandPaletteView: View {
             PaletteCommand(title: "Open Publish Pre-Flight", subtitle: "Preview Google SEO, social card & publish", icon: "paperplane.fill", shortcut: "⌘⇧P") {
                 if state.selectedDraftId != nil { state.showPublishSheet = true }
             },
+            PaletteCommand(title: state.inspectorOpen ? "Close Story Inspector" : "Open Story Inspector", subtitle: "Featured image, slug, categories, tags and author", icon: "sidebar.right", shortcut:"⌥⌘I") {
+                if state.selectedDraftId != nil { state.isFocusMode = false; state.toggleInspector() }
+            },
             PaletteCommand(title: state.isFocusMode ? "Exit Focus Mode" : "Enter Focus Mode", subtitle: "Hide sidebar & list for distraction-free writing", icon: "eye", shortcut: "⌘\\") {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { state.isFocusMode.toggle() }
             },

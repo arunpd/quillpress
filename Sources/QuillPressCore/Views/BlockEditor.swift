@@ -54,6 +54,9 @@ struct BlockEditor: View {
                 Button("Create editable HTML copy") { state.htmlCopy(story) }
                 if !fields.isEmpty { Button("Pre-flight") { state.showPublishSheet = true } }
             }
+            if !state.inspectorOpen || state.isFocusMode {
+                FeaturedImageView(state:state,draftID:story.id,compact:true).id(story.id)
+            }
             if fields.isEmpty {
                 Text("Complex blocks are read-only. An HTML copy may omit synced patterns and interactive content.")
                 ScrollView { Text(story.originalBody ?? story.htmlBody).font(.body.monospaced()).textSelection(.enabled) }

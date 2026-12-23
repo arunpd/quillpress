@@ -18,7 +18,6 @@ struct PublishSheetView: View {
         case slug, meta, endSummary, takeaways, spotlight
     }
 
-    @State private var coverApproved = false
     @State private var mode: PublishMode = .publishNow
     @State private var scheduledDate = Date().addingTimeInterval(3600)
     @State private var showEditorialExtras = false
@@ -55,11 +54,8 @@ struct PublishSheetView: View {
     @State private var privateOnly = false
     @State private var confirmedSite: UUID?
     @State private var confirm = false
-    @State private var tags: [WordPressService.Term] = []
-    @State private var authors: [WordPressService.Term] = []
-    @State private var tagQuery = ""
-    @State private var formNotice = ""
     @State private var selectedDestination: UUID?
+    @State private var authors: [WordPressService.Term] = []
     var author: String {
         if let id = draft.authorID { return authors.first { $0.id == id }?.name ?? "Author #\(id)" }
         guard let site = state.activeSite else { return "No site connected" }
@@ -97,7 +93,7 @@ struct PublishSheetView: View {
                     VStack(alignment:.leading,spacing:20) {
                         Text(panel.rawValue).font(.system(size:26,weight:.semibold,design:.serif))
                         switch panel {
-                        case .details: details
+                        case .details: StoryFields(state:state,draftId:draftId,authors:$authors)
                         case .appearance: appearance
                         case .optimization: optimization
                         case .send: destination
@@ -117,9 +113,13 @@ struct PublishSheetView: View {
                             Task { @MainActor in try? await Task.sleep(for:.milliseconds(350)); state.showAddBlogSheet = true }
                         }.buttonStyle(EditorialPillButtonStyle(palette:palette,isPrimary:true))
                     } else {
-                        Button(state.isBusy ? "Sending…" : primaryCTALabel) { confirmedSite = state.activeSite?.id; confirm = true }
+                        Button(state.isBusy ? "Sending…" : primaryCTALabel) {
+                            confirmedSite = state.activeSite?.id
+                            if draft.needsStatusConfirmation(target) { confirm = true }
+                            else { send() }
+                        }
                             .buttonStyle(EditorialPillButtonStyle(palette:palette,isPrimary:true))
-                            .disabled(state.isBusy || state.isSyncing || selectedDestination != state.activeSite?.id || (draft.remoteFeaturedImageURL != nil && draft.featuredMediaId == nil && !coverApproved) || draft.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                            .disabled(state.isBusy || state.isSyncing || selectedDestination != state.activeSite?.id || !state.reviewedImage(draft) || (draft.siteId != nil && draft.siteId != state.activeSite?.id) || draft.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     }
                 }.padding(20)
             }.background(palette.canvasBg)
@@ -127,15 +127,7 @@ struct PublishSheetView: View {
         .interactiveDismissDisabled(state.isBusy)
         .alert(primaryCTALabel + "?",isPresented:$confirm) {
             Button("Cancel",role:.cancel) {}
-            Button(primaryCTALabel) {
-                let destination = confirmedSite
-                let status = target
-                let date = mode == .schedule ? scheduledDate : nil
-                Task {
-                    guard let destination, state.activeSite?.id == destination, destination == selectedDestination else { state.errorToast = "Destination changed. Reopen review."; return }
-                    await state.publishDraft(id:draftId,targetWPStatus:status,scheduledDate:date)
-                }
-            }
+            Button(primaryCTALabel) { send() }
         } message: {
             Text("\(draft.title)\n\(siteHost) · \(author)\n\(draft.remoteWPId.map { "Update #\($0)" } ?? "Create a new post")\n\(mode == .schedule ? scheduledDate.formatted() + " " + TimeZone.current.identifier : primaryCTALabel)")
         }
@@ -147,7 +139,7 @@ struct PublishSheetView: View {
             case .published: mode = .publishNow
             case .privatePost: mode = .publishNow; privateOnly = true
             case .pendingReview: mode = .pending
-            default: mode = .wpDraft
+            default: mode = draft.initialPublishMode
             }
             if state.plannedID == draftId, let date = state.plannedDate { scheduledDate = date; mode = .schedule }
             state.plannedDate = nil; state.plannedID = nil
@@ -155,11 +147,27 @@ struct PublishSheetView: View {
         .onChange(of:state.selectedDraftId) { _, id in if id != draftId { dismiss() } }
     }
 
+    private func send() {
+        let status = target
+        let date = mode == .schedule ? scheduledDate : nil
+        let destination = confirmedSite
+        Task {
+            guard let destination, state.activeSite?.id == destination, destination == selectedDestination,
+                  state.selectedDraftId == draftId, state.showPublishSheet else {
+                state.errorToast = "Destination changed. Reopen review."
+                return
+            }
+            await state.publishDraft(id:draftId,targetWPStatus:status,scheduledDate:date)
+        }
+    }
+
     @ViewBuilder private var destination:some View {
         Text(draft.title.isEmpty ? "Add a title before sending" : draft.title).font(.system(size:21,weight:.medium,design:.serif))
         if let site = state.activeSite {
             Label(site.normalizedBaseURL,systemImage:"globe").foregroundStyle(palette.accent)
             Text("Author · " + author).foregroundStyle(palette.inkSecondary)
+            if let id = draft.remoteWPId { Text("Existing post #\(id)").font(.callout) }
+            else { Text("New post").font(.callout) }
         } else {
             Text("Connect your WordPress site to publish. Your draft is saved on this Mac.").foregroundStyle(palette.inkSecondary)
         }
@@ -190,103 +198,12 @@ struct PublishSheetView: View {
             Text("Changing this post’s status can remove it from the live site.").foregroundStyle(palette.amber)
         }
         if let quality = draft.sourceQuality { Text("Source · " + quality) }
-        if draft.remoteFeaturedImageURL != nil && draft.featuredMediaId == nil {
-            Toggle("I have rights to publish this cover", isOn:$coverApproved)
+        if draft.requiresImageReview {
+            ImageUseReview(state:state,draftID:draftId)
         }
         if draft.siteId != nil && draft.siteId != state.activeSite?.id { Text("Select the story’s original site or copy to another blog.").foregroundStyle(.red) }
         Divider()
         Button { panel = .optimization } label: { Label("Review editorial suggestions · \(draft.readinessScore)/100",systemImage:"checklist") }.buttonStyle(.link)
-    }
-
-    @ViewBuilder private var details: some View {
-                        // Permalink Slug
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                sectionLabel("URL Slug")
-                                Spacer()
-                                Button("Auto from Title") {
-                                    state.mutateDraft(id: draftId, saveImmediately: true) { d in
-                                        d.slug = EditorialHTMLConverter.slugify(d.title)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.accent)
-                            }
-                            TextField("article-url-slug", text: binding.slug)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(palette.inkPrimary)
-                                .focused($focusedField, equals: .slug)
-                                .padding(9)
-                                .background(palette.cardBg)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.hairline, lineWidth: 1))
-                        }
-                        // Categories (True intrinsic-width FlowLayout — zero bloated 2-line capsules)
-                        if !state.categories.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                sectionLabel("Categories")
-                                EditorialFlowLayout(spacing: 6, rowSpacing: 7) {
-                                    ForEach(state.categories) { cat in
-                                        let selected = draft.categoryIds.contains(cat.id)
-                                        Button {
-                                            state.mutateDraft(id: draftId, saveImmediately: true) { d in
-                                                if selected {
-                                                    d.categoryIds.removeAll { $0 == cat.id }
-                                                } else {
-                                                    d.categoryIds.append(cat.id)
-                                                }
-                                            }
-                                        } label: {
-                                            Text(cat.name)
-                                                .font(.system(size: 11.5, weight: .medium))
-                                                .lineLimit(1)
-                                                .fixedSize()
-                                                .foregroundStyle(selected ? Color.white : palette.inkPrimary)
-                                                .padding(.horizontal, 11)
-                                                .padding(.vertical, 5)
-                                                .background(selected ? palette.accentFill : palette.cardBg)
-                                                .clipShape(Capsule())
-                                                .overlay(Capsule().stroke(selected ? Color.clear : palette.hairline, lineWidth: 1))
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
-
-        if let site = state.activeSite {
-            Picker("Author",selection: Binding(get:{draft.authorID ?? 0},set:{ id in binding.authorID.wrappedValue = id == 0 ? nil : id })) {
-                if draft.remoteWPId == nil { Text("Signed-in author").tag(0) }
-                if let id = draft.authorID, !authors.contains(where:{$0.id == id}) { Text("Author #\(id)").tag(id) }
-                ForEach(authors) { Text($0.name).tag($0.id) }
-            }.task(id:site.id) {
-                do { authors = try await WordPressService.choices(site:site,password:state.currentWPPassword(for:site),authors:true) }
-                catch { if !Task.isCancelled { formNotice = "Could not load authors. Existing author retained." } }
-            }
-            sectionLabel("WordPress tags")
-            TextField("Find existing tags",text:$tagQuery)
-                .task(id:tagQuery) {
-                    do {
-                        try await Task.sleep(for:.milliseconds(300))
-                        let result = try await WordPressService.choices(site:site,password:state.currentWPPassword(for:site),authors:false,query:tagQuery)
-                        try Task.checkCancellation()
-                        tags = result
-                    } catch { if !Task.isCancelled { formNotice = "Tags unavailable. Existing tags retained." } }
-                }
-            EditorialFlowLayout(spacing:7,rowSpacing:7) {
-                ForEach(tags) { tag in
-                    let selected = draft.tagIDs?.contains(tag.id) == true
-                    Button {
-                        var ids = draft.tagIDs ?? []
-                        if selected { ids.removeAll { $0 == tag.id } } else { ids.append(tag.id) }
-                        binding.tagIDs.wrappedValue = ids
-                    } label: { Text((selected ? "✓ " : "") + tag.name).padding(6).background(selected ? palette.accentSoft : palette.elevatedBg,in:RoundedRectangle(cornerRadius:6)) }.buttonStyle(.plain)
-                }
-            }
-            Text(formNotice).foregroundStyle(palette.inkMuted)
-        }
     }
 
     @ViewBuilder private var appearance: some View {
@@ -428,7 +345,7 @@ struct PublishSheetView: View {
 
     private var primaryCTALabel: String {
         switch mode {
-        case .publishNow: return privateOnly ? "Publish privately" : draft.remoteWPId == nil ? "Publish Live Now" : "Update Live Post"
+        case .publishNow: return privateOnly ? "Publish privately" : draft.status == .published ? "Update live post" : "Publish now"
         case .wpDraft: return "Save as WP Draft"
         case .pending: return "Submit for Review"
         case .schedule: return "Schedule Post"
@@ -729,6 +646,26 @@ struct PublishSheetView: View {
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 1))
                 }
             }
+        }
+    }
+}
+
+extension ArticleDraft {
+    var initialPublishMode: PublishSheetView.PublishMode {
+        if ["For review","Changes requested"].contains(stage ?? "") { return .pending }
+        switch status {
+        case .pendingReview: return .pending
+        case .scheduled: return .schedule
+        default: return .publishNow
+        }
+    }
+    func needsStatusConfirmation(_ target:String) -> Bool {
+        switch status {
+        case .privatePost: return target != "private"
+        case .published: return target != "publish"
+        case .scheduled: return target != "future"
+        case .pendingReview: return target == "publish" || target == "private" || target == "future"
+        default: return false
         }
     }
 }

@@ -30,19 +30,19 @@ struct StudioToolbar: View {
     private var p: EditorialPalette { state.palette }
     private var story: ArticleDraft? { state.selectedSection == .wire ? nil : state.selectedDraft }
     var body: some View {
-        HStack(spacing:11) {
+        HStack(spacing:narrow ? 6 : 11) {
             if !state.isFocusMode {
-                icon("sidebar.left","Toggle sidebar",state.sidebarVisible) { if narrow && story != nil && state.assistantOpen && state.listVisible && (!state.sidebarVisible || !state.preferNav) { state.sidebarVisible = true; state.preferNav = true } else { state.sidebarVisible.toggle() } }
+                icon("sidebar.left","Toggle sidebar",state.sidebarVisible) { if narrow && story != nil && (state.assistantOpen || state.inspectorOpen) && state.listVisible && (!state.sidebarVisible || !state.preferNav) { state.sidebarVisible = true; state.preferNav = true } else { state.sidebarVisible.toggle() } }
                 if state.selectedSection != .wire {
-                    icon("rectangle.split.2x1","Toggle stories",state.listVisible) { if narrow && state.assistantOpen && state.sidebarVisible && (!state.listVisible || state.preferNav) { state.listVisible = true; state.preferNav = false } else { state.listVisible.toggle() } }
+                    icon("rectangle.split.2x1","Toggle stories",state.listVisible) { if narrow && (state.assistantOpen || state.inspectorOpen) && state.sidebarVisible && (!state.listVisible || state.preferNav) { state.listVisible = true; state.preferNav = false } else { state.listVisible.toggle() } }
                 }
                 Divider().frame(height:18)
                 Text("QuillPress").font(.system(size:19,weight:.bold,design:.serif)).tracking(-0.6)
-                if !narrow { Text("STUDIO").tracking(1.3).font(.system(size:10,weight:.bold)).foregroundStyle(p.accent) }
+
             }
             Spacer(minLength:4)
             if let story {
-                if !state.isFocusMode {
+                Group {
                     HStack(spacing:2) {
                         mode("Write","pencil",false)
                         mode("Preview","eye",true)
@@ -62,20 +62,32 @@ struct StudioToolbar: View {
                 icon("textformat.size","Writing preferences",format) { format.toggle() }
                     .popover(isPresented:$format) { StyleControls(state:state).frame(width:290).padding(20).preferredColorScheme(state.studioTheme.colorScheme) }
                 if !state.isFocusMode {
-                    icon("sparkles","Writing assistant",state.assistantOpen) { state.assistantOpen.toggle() }
+                    icon("sparkles","Writing assistant",state.assistantOpen) { state.inspectorOpen = false; state.assistantOpen.toggle() }
+                    Button { state.toggleInspector() } label: {
+                        HStack(spacing:5) {
+                            Image(systemName:"sidebar.right").font(.system(size:15,weight:.medium))
+                            if !narrow { Text("Inspector") }
+                        }.foregroundStyle(state.inspectorOpen ? p.accent : p.inkSecondary)
+                    }.keyboardShortcut("i",modifiers:[.option,.command])
+                        .help("Story inspector  ⌥⌘I").accessibilityLabel("Story inspector")
                 }
             }
-            icon(state.isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right","Toggle focus",state.isFocusMode) { state.isFocusMode.toggle() }
+            if story != nil || state.isFocusMode {
+                Button { state.isFocusMode.toggle() } label: {
+                    Label(state.isFocusMode ? "Exit Focus" : "Focus",systemImage:state.isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .foregroundStyle(state.isFocusMode ? p.accent : p.inkSecondary)
+                }.help("Toggle Focus mode  ⌘\\")
+            }
             if !state.isFocusMode {
                 icon("command","Command palette  ⌘K") { state.showCommandPalette = true }
-                if let story {
+            }
+            if let story {
                     Button { state.showPublishSheet = true } label: {
                         HStack(spacing:7) {
-                            Text(story.remoteWPId == nil ? "Publish…" : "Update…").fontWeight(.semibold)
+                            Text(story.status == .scheduled ? "Schedule…" : [.published,.privatePost].contains(story.status) ? "Update…" : "Publish…").fontWeight(.semibold)
                             Image(systemName:"arrow.up.right").font(.system(size:11,weight:.bold))
                         }.foregroundStyle(.white).padding(.horizontal,14).frame(height:31).background(p.accentFill,in:RoundedRectangle(cornerRadius:7))
                     }.help("Review publication settings  ⇧⌘P")
-                }
             }
         }.buttonStyle(.plain).foregroundStyle(p.inkPrimary).lineLimit(1).padding(.leading,88).padding(.trailing,16).frame(height:54)
         .background(p.canvasBg)

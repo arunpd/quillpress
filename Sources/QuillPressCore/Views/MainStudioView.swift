@@ -81,7 +81,7 @@ public struct MainStudioView: View {
             palette.hairline.frame(height:1)
             GeometryReader { box in
                 let wire = state.selectedSection == .wire
-                let assistant = !wire && state.assistantOpen && !state.isFocusMode && state.selectedDraft != nil
+                let assistant = !wire && (state.assistantOpen || state.inspectorOpen) && !state.isFocusMode && state.selectedDraft != nil
                 let showList = !wire && !state.isFocusMode && state.listVisible
                 let listWidth = min(state.listWidth, max(200, box.size.width - (assistant ? 756 : 680)))
                 let showNav = !state.isFocusMode && state.sidebarVisible && (!assistant || !showList || box.size.width > 1190 || state.preferNav)
@@ -109,7 +109,11 @@ public struct MainStudioView: View {
                         }.frame(maxWidth:.infinity,maxHeight:.infinity)
                         if assistant {
                             palette.hairline.frame(width:1)
-                            StudioAssistant(state:state).frame(width:278)
+                            if state.inspectorOpen, let draft = state.selectedDraft {
+                                StoryInspector(state:state,draftID:draft.id).id(draft.id).frame(width:292)
+                            } else {
+                                StudioAssistant(state:state).frame(width:278)
+                            }
                         }
                     }
                 }
@@ -130,7 +134,7 @@ public struct MainStudioView: View {
                     }
                     ForEach([SidebarSection.drafts,.scheduled,.published]) { section in
                         nav(section.rawValue,section.icon,state.selectedSection == section && !state.allStories,draftsForSection(section).count) {
-                            state.resetWorkspace(); state.selectedSection = section; state.listVisible = true; state.preferNav = false
+                            state.resetWorkspace(); state.allStories = false; state.selectedSection = section; state.listVisible = true; state.preferNav = false
                             let items = draftsForSection(section)
                             if !items.contains(where: { $0.id == state.selectedDraftId }) { state.selectedDraftId = items.first?.id }
                         }
@@ -297,8 +301,11 @@ public struct MainStudioView: View {
     private var storyListColumn: some View {
         let items = state.allStories ? (state.activeDraftsList + state.scheduledDrafts + state.publishedDrafts).sorted { $0.updatedAt > $1.updatedAt } : draftsForSection(state.selectedSection)
         return VStack(alignment:.leading,spacing:0) {
+            if !state.sidebarVisible {
+                blogSwitcherHeader.padding(.horizontal,14).padding(.top,12)
+            }
             HStack {
-                Text(state.allStories ? "All stories" : state.selectedSection.rawValue).font(.system(size:23,weight:.bold,design:.serif)).foregroundStyle(palette.inkPrimary)
+                Text(state.allStories ? "Stories" : state.selectedSection.rawValue).font(.system(size:23,weight:.bold,design:.serif)).foregroundStyle(palette.inkPrimary)
                 Spacer()
                 Button { state.createNewStory() } label: { Image(systemName:"square.and.pencil").font(.system(size:16)) }.buttonStyle(.plain).help("New story (⌘N)").accessibilityLabel("New story")
             }.padding(.horizontal,18).padding(.top,19)
@@ -307,6 +314,13 @@ public struct MainStudioView: View {
                 TextField("Search stories",text:$state.searchText).textFieldStyle(.plain).foregroundStyle(palette.inkPrimary)
                 if !state.searchText.isEmpty { Button { state.searchText = "" } label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain) }
             }.foregroundStyle(palette.inkMuted).padding(.horizontal,10).frame(height:32).background(palette.elevatedBg,in:RoundedRectangle(cornerRadius:7)).padding(.horizontal,14).padding(.vertical,14)
+            if !state.sidebarVisible {
+                HStack(spacing:4) {
+                    storyFilter("All",nil)
+                    storyFilter("Drafts",.drafts)
+                    storyFilter("Published",.published)
+                }.padding(.horizontal,12).padding(.bottom,10)
+            }
             ScrollView {
                 LazyVStack(spacing:4) {
                     if items.isEmpty {
@@ -317,6 +331,23 @@ public struct MainStudioView: View {
             }
             Text("\(items.count) \(items.count == 1 ? "story" : "stories")").foregroundStyle(palette.inkMuted).font(.caption).padding(16)
         }.background(palette.listBg)
+    }
+
+    private func storyFilter(_ title:String,_ section:SidebarSection?) -> some View {
+        let active = section.map { !state.allStories && state.selectedSection == $0 } ?? state.allStories
+        return Button {
+            state.selectedSection = section ?? .drafts
+            state.allStories = section == nil
+            let results = section.map(draftsForSection) ?? (state.activeDraftsList + state.scheduledDrafts + state.publishedDrafts)
+            if !results.contains(where: { $0.id == state.selectedDraftId }) {
+                state.selectedDraftId = results.sorted { $0.updatedAt > $1.updatedAt }.first?.id
+                state.preview = false
+            }
+        } label: {
+            Text(title).font(.system(size:11.5,weight:.medium)).padding(.horizontal,6).padding(.vertical,5)
+                .foregroundStyle(active ? palette.accent : palette.inkSecondary)
+                .background(active ? palette.accentSoft : .clear,in:RoundedRectangle(cornerRadius:6))
+        }.buttonStyle(.plain)
     }
 
     private func storyCardRow(_ item:ArticleDraft) -> some View {

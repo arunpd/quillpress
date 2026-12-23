@@ -25,7 +25,7 @@ struct WritingStyle: Codable, Equatable {
 extension AppState {
     func resetWorkspace() {
         preview = false
-        allStories = false
+        allStories = !sidebarVisible
         preferNav = false
         showingTrash = false
         searchText = ""

@@ -6,7 +6,17 @@
 
 ![The QuillPress writing workspace](docs/editor.png)
 
-## The Studio Update · 1.2
+## Classic · 1.3
+
+- **Classic** opens with a story list, inline featured image controls and a formatting bar. Use the top-left sidebar button to reach the full library and workspace tools.
+- **Focus** hides the panels while keeping Preview and Publish within reach. Toggle it with Command–Backslash.
+- **Inspector** puts the featured image, slug and connected WordPress fields beside your draft. Toggle it with Option–Command–I.
+- **Publishing** now opens on Publish Now for ordinary drafts. Check the destination, author and visibility before the second click. Choose WP Draft to keep a post unpublished. Changes to published, private or scheduled visibility still require extra confirmation.
+- **Image credits** appear at the end of the post. Review source image use when choosing the image, or leave it out. Removing an existing featured image now clears it on WordPress when you update the post.
+
+![The collapsible Inspector](docs/inspector.png)
+
+## Writing and publishing
 
 - Adjust type, line spacing and page width. Resize the library, switch tabs, or hide the panels with Focus.
 - Compare edits, recover discarded stories and keep local snapshots. Check the destination before publishing.

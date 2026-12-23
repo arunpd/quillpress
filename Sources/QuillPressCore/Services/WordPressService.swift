@@ -345,7 +345,8 @@ enum WordPressService {
                 }
             }
 
-            let cleanBodyHTML = EditorialHTMLConverter.fromWordPressHTML(contentRaw)
+            let parts = ArticleDraft.splitCredit(contentRaw)
+            let cleanBodyHTML = EditorialHTMLConverter.fromWordPressHTML(parts.body)
             var draft = ArticleDraft(
                 siteId: site.id,
                 remoteWPId: id,
@@ -360,7 +361,7 @@ enum WordPressService {
                 featuredImageLocalPath: nil,
                 featuredImageAlt: "",
                 featuredMediaId: (featId ?? 0) > 0 ? featId : nil,
-                remoteFeaturedImageURL: featURL,
+                remoteFeaturedImageURL: featId == 0 ? nil : featURL,
                 status: status,
                 scheduledDate: scheduledDate,
                 publishedURL: link,
@@ -373,7 +374,8 @@ enum WordPressService {
             draft.authorID = item["author"] as? Int
             draft.tagIDs = item["tags"] as? [Int]
             draft.remoteRevision = revision(item)
-            draft.originalBody = contentObj?["raw"] as? String
+            draft.imageCredit = parts.credit
+            draft.originalBody = (contentObj?["raw"] as? String).map { ArticleDraft.splitCredit($0).body }
             draft.originalEditorBody = cleanBodyHTML
             draft.remoteModified = (item["modified_gmt"] as? String).flatMap { parseWPDate($0, isGMT: true) }
             draft.syncedHash = draft.fingerprint
@@ -587,8 +589,8 @@ enum WordPressService {
         if !draft.categoryIds.isEmpty {
             payload["categories"] = draft.categoryIds
         }
-        if let mediaId {
-            payload["featured_media"] = mediaId
+        if let attachment = draft.mediaForPost(mediaId) {
+            payload["featured_media"] = attachment
         }
         // WordPress inherits date_gmt when changing status. Explicitly unschedule on Publish Now.
         let immediate = ["publish","private"].contains(targetWPStatus) && draft.status == .scheduled

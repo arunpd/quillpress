@@ -34,6 +34,7 @@ import Testing
     let pixel = try #require(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
     let upload = try await WordPressService.uploadImageData(pixel,filename:"test.png",altText:"Fixture",site:site,appPassword:pass)
     draft.featuredMediaId = upload.id
+    draft.imageCredit = "A & B"
     draft.title = "Round trip — local"
     draft.htmlBody = "<p>Write — review — publish</p>"
     let result = try await WordPressService.publishOrUpdatePost(draft:draft,targetWPStatus:"draft",scheduledDate:nil,site:site,appPassword:pass)
@@ -45,6 +46,7 @@ import Testing
     var saved = try await read()
     #expect(saved.featuredMediaId == upload.id)
     #expect(saved.title == draft.title)
+    #expect(saved.imageCredit == draft.imageCredit)
     for status in ["private","future","publish","draft"] {
         saved.title = "Change to " + status
         let update = try await WordPressService.publishOrUpdatePost(draft:saved,targetWPStatus:status,scheduledDate:status == "future" ? Date().addingTimeInterval(86400) : nil,site:site,appPassword:pass)
@@ -53,4 +55,10 @@ import Testing
         saved = try await read()
         #expect(saved.status == ArticleDraft.status(for:status))
     }
+    saved.removeFeaturedImage()
+    _ = try await WordPressService.publishOrUpdatePost(draft:saved,targetWPStatus:"draft",scheduledDate:nil,site:site,appPassword:pass)
+    let cleared = try await read()
+    #expect(cleared.featuredMediaId == nil)
+    #expect(cleared.imageCredit == nil)
+    #expect(cleared.htmlBody == saved.htmlBody)
 }

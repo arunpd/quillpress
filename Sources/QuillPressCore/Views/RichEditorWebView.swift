@@ -1506,6 +1506,22 @@ struct RichEditorWebView: NSViewRepresentable {
             }
 
             window.qpInsertBlock = function(blockType, customHTML, insertAtTop) {
+              if (blockType.startsWith('format:')) {
+                const cmd = blockType.slice(7);
+                editor.focus();
+                const selection = window.getSelection();
+                if (!selection?.rangeCount || !editor.contains(selection.anchorNode)) return;
+                if (cmd === 'p') document.execCommand('formatBlock', false, 'p');
+                else if (cmd === 'list') document.execCommand('insertUnorderedList');
+                else if (cmd === 'undo' || cmd === 'redo') document.execCommand(cmd);
+                else {
+                  if (cmd === 'link') savedRange = selection.getRangeAt(0).cloneRange();
+                  Array.from(toolbar.querySelectorAll('button[data-cmd]')).find(b => b.dataset.cmd === cmd)?.click();
+                  return;
+                }
+                emitHTML();
+                return;
+              }
               if (blockType === 'raw' && customHTML) {
                 insertHTMLBlock(customHTML + '<p><br></p>', !!insertAtTop);
                 return;

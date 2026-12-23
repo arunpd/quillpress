@@ -78,9 +78,12 @@ final class LibraryStore: @unchecked Sendable {
 
 extension ArticleDraft {
     var fingerprint: String {
-        let fields = [tagIDs?.description ?? "",authorID?.description ?? "",title, slug, excerpt, htmlBody, keyTakeaways, spotlightFact, metaDescription, categoryIds.description,
+        var fields = [tagIDs?.description ?? "",authorID?.description ?? "",title, slug, excerpt, htmlBody, keyTakeaways, spotlightFact, metaDescription, categoryIds.description,
                       featuredImageLocalPath ?? "", featuredImageAlt, String(featuredMediaId ?? 0), remoteFeaturedImageURL ?? "",
                       endSummary, String(includeEndSummary)]
+        // Preserve all 1.2 sync fingerprints unless a new field is used.
+        if let credit = imageCredit, !credit.isEmpty { fields.append("credit:" + credit) }
+        if clearRemoteCover == true { fields.append("remove-cover") }
         return Data(SHA256.hash(data: (try? JSONEncoder().encode(fields)) ?? Data())).base64EncodedString()
     }
     var changed: Bool { syncedHash != fingerprint }

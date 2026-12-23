@@ -356,6 +356,8 @@ public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
     public var featuredImageAlt: String
     public var featuredMediaId: Int?
     public var remoteFeaturedImageURL: String?
+    var imageCredit: String?
+    var clearRemoteCover: Bool?
     public var featuredImageOrigin: String? = nil
     public var status: DraftStatus
     public var scheduledDate: Date?
@@ -454,6 +456,8 @@ public struct ArticleDraft: Identifiable, Codable, Equatable, Sendable {
         featuredImageAlt = (try? c.decodeIfPresent(String.self, forKey: .featuredImageAlt)) ?? ""
         featuredMediaId = try? c.decodeIfPresent(Int.self, forKey: .featuredMediaId)
         remoteFeaturedImageURL = try? c.decodeIfPresent(String.self, forKey: .remoteFeaturedImageURL)
+        imageCredit = try c.decodeIfPresent(String.self, forKey: .imageCredit)
+        clearRemoteCover = try c.decodeIfPresent(Bool.self, forKey: .clearRemoteCover)
         featuredImageOrigin = try? c.decodeIfPresent(String.self, forKey: .featuredImageOrigin)
         status = (try? c.decodeIfPresent(DraftStatus.self, forKey: .status)) ?? .localDraft
         scheduledDate = try? c.decodeIfPresent(Date.self, forKey: .scheduledDate)

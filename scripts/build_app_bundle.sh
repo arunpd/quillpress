@@ -6,8 +6,8 @@ set -euo pipefail
 #   ./scripts/build_app_bundle.sh pro    -> Builds Full Pro Edition (QuillPress Pro.app + QuillPress-Pro-1.0.0.dmg)
 EDITION="${1:-pro}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${VERSION:-1.2.0}"
-BUILD_NUM="${BUILD_NUM:-120}"
+VERSION="${VERSION:-1.3.0}"
+BUILD_NUM="${BUILD_NUM:-130}"
 DIST_DIR="$ROOT_DIR/dist"
 
 if [ "$EDITION" = "core" ] || [ ! -d "$ROOT_DIR/Sources/QuillPressPro" ]; then

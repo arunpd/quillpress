@@ -21,14 +21,12 @@ struct EditorStudioView: View {
     @State private var angleInput = ""
     @State private var pastedNotesInput = ""
     @State private var showPasteNotes = false
-    @State private var coverHover = false
     @State private var showSummary = false
     @State private var hoveredTopControl: String? = nil
     @State private var hoveredStarterChip: String? = nil
     @State private var aiRewritePanel: InlineAIRewritePanelState? = nil
     @State private var pendingAIAction: InlineAIRewriteAction? = nil
     @State private var pendingBlockInsert: EditorBlockInsertAction? = nil
-    @State private var showMediaLibraryForCover = false
     @State private var showMediaLibraryForInline = false
     @State private var isGeneratingSummary = false
     @State private var isGeneratingInshortsSummary = false
@@ -129,8 +127,10 @@ struct EditorStudioView: View {
                             liveBlogByline(site: site)
                         }
 
-                        if draft.featuredImageLocalPath != nil || draft.remoteFeaturedImageURL != nil { coverImageView }
-                        if !state.isFocusMode { canvasHairline.frame(height:1).padding(.vertical,5) }
+                        if state.isFocusMode || !state.inspectorOpen {
+                            FeaturedImageView(state:state,draftID:draftId).id(draftId)
+                        }
+                        if !state.isFocusMode { formatting }
 
                         // True Visual WYSIWYG Editorial Canvas (with Live Blog Theme Mirroring + Rich Blocks)
                         RichEditorWebView(
@@ -161,7 +161,7 @@ struct EditorStudioView: View {
                     }
                     .frame(maxWidth: canvasMaxWidth, alignment: .leading)
                     .padding(.horizontal, state.isFocusMode ? 58 : 38)
-                    .padding(.top, state.isFocusMode ? 74 : 46)
+                    .padding(.top, state.isFocusMode ? 62 : 30)
                     .padding(.bottom, 96)
                     .frame(maxWidth: .infinity)
                 }
@@ -189,12 +189,6 @@ struct EditorStudioView: View {
             pastedNotesInput = ""
             showPasteNotes = false
             aiRewritePanel = nil
-        }
-        .sheet(isPresented: $showMediaLibraryForCover) {
-            MediaLibrarySheetView(state: state, mode: .coverImage) { item in
-                state.applyBlogMediaItem(item, toDraftId: draftId)
-                state.showToast("Set cover image from \(state.activeSite?.name ?? "blog") media library")
-            }
         }
         .sheet(isPresented: $showMediaLibraryForInline) {
             MediaLibrarySheetView(state: state, mode: .inlineImage) { item in
@@ -320,6 +314,37 @@ struct EditorStudioView: View {
 
     // MARK: - Studio Top Bar
 
+    private func formatButton(_ action:String, _ title:String, _ symbol:String? = nil) -> some View {
+        Button {
+            pendingBlockInsert = EditorBlockInsertAction(blockType:"format:" + action)
+        } label: {
+            Group {
+                if let symbol { Image(systemName:symbol) }
+                else { Text(title) }
+            }.frame(minWidth:21,minHeight:26).contentShape(Rectangle())
+        }.accessibilityLabel(title).help(title)
+    }
+
+    private var formatting: some View {
+        VStack(spacing:4) {
+            canvasHairline.frame(height:1)
+            HStack(spacing:10) {
+                formatButton("p","Body")
+                formatButton("h2","H2")
+                Divider().frame(height:14)
+                formatButton("bold","Bold","bold")
+                formatButton("italic","Italic","italic")
+                formatButton("quote","Quotation","text.quote")
+                formatButton("list","Bulleted list","list.bullet")
+                formatButton("link","Link selected text","link")
+                Spacer(minLength:0)
+                formatButton("undo","Undo","arrow.uturn.backward")
+                formatButton("redo","Redo","arrow.uturn.forward")
+            }.buttonStyle(.plain).font(.system(size:12.5,weight:.medium)).foregroundStyle(canvasInkSecondary)
+            canvasHairline.frame(height:1)
+        }
+    }
+
     private var storyActions: some View {
         HStack(spacing:12) {
             if state.activeSite != nil { categoryMenu }
@@ -342,19 +367,6 @@ struct EditorStudioView: View {
                     }
                 }
             } label: { Label("Insert",systemImage:"plus") }
-            Menu {
-                Button("Choose image…") { pickCoverImage() }
-                if state.activeSite != nil { Button("Media library…") { showMediaLibraryForCover = true } }
-                if state.paidTools {
-                    if !draft.sourceURL.isEmpty { Button("Get source image") { Task { await state.fetchSourceImageCoverForDraft(id:draftId) } } }
-                    Button("Generate cover") { Task { await state.generateAICoverForDraft(id:draftId) } }
-                }
-                if draft.featuredImageLocalPath != nil || draft.remoteFeaturedImageURL != nil {
-                    Button("Remove cover",role:.destructive) {
-                        state.mutateDraft(id:draftId) { $0.featuredImageLocalPath = nil; $0.remoteFeaturedImageURL = nil; $0.featuredMediaId = nil; $0.featuredImageOrigin = nil }
-                    }
-                }
-            } label: { Label("Cover",systemImage:"photo") }
             Menu {
                 Button("Draft from brief…") { state.showBriefGeneratorSheet = true }
                 if state.paidTools { Button("Draft from URL…") { urlInput = draft.sourceURL; showURLInlineBar = true } }
@@ -797,136 +809,6 @@ struct EditorStudioView: View {
         .padding(.top, 2)
     }
 
-    private var coverImageView: some View {
-        Group {
-            if let local = draft.featuredImageLocalPath, let img = NSImage(contentsOfFile: local) {
-                ZStack(alignment: .topTrailing) {
-                    Image(nsImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 290)
-                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-
-                    coverOriginBadge
-
-                    if coverHover {
-                        coverHoverControls
-                    }
-                }
-                .onHover { coverHover = $0 }
-            } else if let remote = draft.remoteFeaturedImageURL, let url = URL(string: remote) {
-                ZStack(alignment: .topTrailing) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        default:
-                            Rectangle().fill(canvasSurfaceColor)
-                                .overlay(ProgressView().scaleEffect(0.8))
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 290)
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-
-                    coverOriginBadge
-
-                    if coverHover {
-                        coverHoverControls
-                    }
-                }
-                .onHover { coverHover = $0 }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var coverOriginBadge: some View {
-        if let origin = draft.featuredImageOrigin, !origin.isEmpty {
-            VStack {
-                Spacer()
-                HStack {
-                    Text(origin)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.62))
-                        .clipShape(Capsule())
-                    Spacer()
-                }
-            }
-            .padding(11)
-            .allowsHitTesting(false)
-        }
-    }
-
-    private var coverHoverControls: some View {
-        HStack(spacing: 6) {
-            Button("Upload") { pickCoverImage() }
-                .font(.system(size: 11.5, weight: .semibold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.ultraThinMaterial)
-                .clipShape(Capsule())
-                .buttonStyle(.plain)
-
-            if state.activeSite != nil {
-                Button("Blog Library") { showMediaLibraryForCover = true }
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
-                    .buttonStyle(.plain)
-            }
-
-            if !draft.sourceURL.trimmingCharacters(in: .whitespaces).isEmpty && StudioExtensionRegistry.shared.has(.urlArticleExtractor) {
-                Button("Source") {
-                    Task { await state.fetchSourceImageCoverForDraft(id: draftId) }
-                }
-                .font(.system(size: 11.5, weight: .semibold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.ultraThinMaterial)
-                .clipShape(Capsule())
-                .buttonStyle(.plain)
-            }
-
-            if StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) || state.showProFeaturePreviews {
-                Button {
-                    Task { await state.generateAICoverForDraft(id: draftId) }
-                } label: {
-                    Label(StudioExtensionRegistry.shared.has(.smartFeaturedImageWaterfall) ? "AI Cover" : "AI Cover · PRO", systemImage: "sparkles")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-
-            Button {
-                state.mutateDraft(id: draftId, saveImmediately: true) { d in
-                    d.featuredImageLocalPath = nil
-                    d.remoteFeaturedImageURL = nil
-                    d.featuredMediaId = nil
-                    d.featuredImageOrigin = nil
-                }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .padding(6)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(12)
-    }
-
     private var categoryMenu: some View {
         Menu {
             if state.categories.isEmpty {
@@ -965,21 +847,6 @@ struct EditorStudioView: View {
         case .pendingReview: return palette.amber
         case .aiDraft: return palette.accent
         default: return palette.inkMuted
-        }
-    }
-
-    private func pickCoverImage() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.jpeg, .png, .webP, .heic]
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Set Cover Image"
-        if panel.runModal() == .OK, let url = panel.url {
-            state.mutateDraft(id: draftId, saveImmediately: true) { d in
-                d.featuredImageLocalPath = url.path
-                d.remoteFeaturedImageURL = nil
-                d.featuredMediaId = nil
-                d.featuredImageOrigin = "Uploaded Cover"
-            }
         }
     }
 }

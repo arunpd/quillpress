@@ -15,6 +15,9 @@ extension ArticleDraft {
         }
     }
     func publishBody(converted: String) -> String {
+        addingCredit(to: articleBody(converted: converted))
+    }
+    private func articleBody(converted: String) -> String {
         if protectedBlocks { return htmlBody }
         if originalEditorBody == htmlBody, let originalBody, !hasEndSummaryContent && !originalBody.contains("<strong>Summary</strong>") { return originalBody }
         guard includeEndSummary, hasEndSummaryContent else { return converted }
